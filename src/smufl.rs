@@ -1,7 +1,10 @@
 //! SMuFL glyph code points used by the v0 engraving subset, named per the
 //! SMuFL specification (the same glyph set Verovio's `data/` tables map).
 //! All glyphs live in the SMuFL private-use area and are present in the
-//! bundled Leipzig font.
+//! bundled Leipzig font. [`metrics`] carries their bounding boxes and
+//! advances (Verovio's `data/Leipzig.xml` numbers).
+
+pub mod metrics;
 
 pub const BRACE: char = '\u{E000}';
 
