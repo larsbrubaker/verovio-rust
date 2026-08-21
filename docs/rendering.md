@@ -23,7 +23,20 @@ agg-gui apps handle y).
 the reference submodule. Load with `leipzig_font()`; glyph code points are
 in `smufl.rs` (named per the SMuFL spec, e.g. `G_CLEF = '\u{E050}'`).
 Glyph sizing follows the SMuFL convention: a font size of `4 × staff_space`
-in pixels makes one em span the five-line staff.
+in pixels makes one em span the five-line staff (Verovio's music font size
+of 8 MEI units, `Doc::CalcMusicFontSize`).
+
+### Glyph metrics
+
+Spacing and element bounds use real per-glyph metrics, `smufl::metrics`:
+bounding box and advance in 1/1000 em, transcribed from Verovio's own
+Leipzig table `data/Leipzig.xml` (the numbers `Doc::GetGlyphWidth` and
+friends scale), not re-derived from the TrueType outlines — the table is
+the reference's engraving contract. `tests/glyph_metrics_tests.rs`
+cross-checks every table entry against the bundled TTF through agg-gui's
+parser (vertical extents and advances agree within 2/1000 em).
+`element_bounds(id)` is therefore the notehead's real box (about 1.06
+staff spaces tall for a black notehead), not an em square.
 
 ## Light page
 

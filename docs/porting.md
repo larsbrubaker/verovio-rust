@@ -24,6 +24,43 @@ subset simplifies (e.g. per-column ink extents instead of Verovio's full
 bounding-box `AdjustXPos` pass), say so explicitly at the simplification
 site.
 
+## Engraving constants and metrics
+
+The port engraves with Verovio's defaults, gathered in
+`src/layout/defaults.rs` (`EngravingDefaults`, MEI units, every field
+citing its `src/options.cpp` line — widths, ledger lines, `spacingStaff`
+12 / `spacingSystem` 4, the element margins, `TEMP_KEYSIG_STEP`) and with
+the Leipzig glyph boxes of `data/Leipzig.xml` (`smufl::metrics`, see
+`docs/rendering.md`). Rules ported with them, each cited at the code:
+
+- scoreDef chain (`scoredef.rs`): clef / key signature / time signature
+  boxes follow each other by `rightMargin + leftMargin`, starting at the
+  system start line's width on a grand staff; the measure's left barline
+  sits at the last element's right margin and the first column two units
+  past it (`AdjustXPosFunctor`).
+- column spacing (`spacing.rs`, `geometry.rs`): the duration law is an
+  `int` at Verovio's unit (truncation kept) and pre-scaled by the
+  *estimated* justification ratio (`CalcAlignmentXPosFunctor::VisitSystem`,
+  `System::EstimateJustificationRatio`: 0.95 × ratio, ≥ 0.8, from the
+  cast-off widths); ink boxes of noteheads, stems, flags, dots,
+  accidentals and rests of neighbouring columns nest by vertical overlap
+  (noteheads always keep their full distance) and the next column never
+  precedes the previous column's widest box.
+- cast-off (`engraver.rs`): on the un-cast-off content, so only the first
+  system's budget includes its opening furniture; `m_currentScoreDefWidth`
+  is zero in 6.2.1 for MusicXML input (read from the fresh target page).
+- vertical spacing (`vertical.rs`): half `spacingStaff` above the first
+  staff and below the last, `spacingStaff` between staves, grown by the
+  overflow of the staves' ink (`AdjustYPosFunctor`), systems at
+  `spacingSystem`.
+
+Gate: `tests/golden_metrics_tests.rs` diffs every KeyInSight piece and
+generated exercise against the reference harness goldens
+(`../KeyInSight/tools/reference-harness/goldens`, rendered by the real
+Verovio) — system structure exact, staff tops ≤ 2 units, barlines and
+note x ≤ 65 units (1 staff space = 180) outside the listed known
+deviations, note y exact.
+
 ## Verified against the C++ (6.2.1, `verovio-cpp-reference/`)
 
 Facts checked in the pinned source before porting the corresponding

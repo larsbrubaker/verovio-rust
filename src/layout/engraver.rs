@@ -1,27 +1,32 @@
 //! The system-level engraver: walks the measures, casts them off into
 //! systems (greedy width or encoded breaks), justifies each system to the
-//! system width, and draws the staff furniture (staff lines, brace, clefs,
-//! signatures, barlines). Measure content is in `spacing.rs` (onset
-//! columns), `justify.rs` (the justification scale) and `elements.rs`
-//! (notes, rests, ties).
+//! system width, and draws the staff furniture (staff lines, barlines).
+//! The opening scoreDef (brace, clefs, signatures) is in `scoredef.rs`,
+//! the vertical staff spacing in `vertical.rs`, measure content in
+//! `spacing.rs` (onset columns), `justify.rs` (the justification scale)
+//! and `elements.rs` (notes, rests), ties in `ties.rs`.
 //!
 //! Each system goes through Verovio's three horizontal phases in order:
 //! cast-off on unjustified widths (`CastOffSystemsFunctor` /
 //! `CastOffEncodingFunctor`), the justification ratio
 //! (`JustifyXFunctor::VisitSystem`), then the measures are drawn with their
-//! columns scaled (`JustifyXFunctor::VisitAlignment`).
+//! columns scaled (`JustifyXFunctor::VisitAlignment`). Vertically each
+//! system is first laid on the minimum staff spacing, then its staves are
+//! pushed apart by the overflow of what was drawn (`AdjustYPosFunctor`,
+//! `vertical.rs`) before the staff lines and barlines close it.
 
 use std::ops::Range;
 
 use crate::score::{BarlineStyle, Clef, Measure, Score};
-use crate::smufl;
+use crate::smufl::metrics::{GlyphBox, ScaledMetrics};
 
+use super::defaults::{EngravingDefaults, VEROVIO};
 use super::justify::{justification_scale, last_system_is_justified};
 use super::spacing::{MeasureSpacing, Segment};
 use super::ties::MeasurePlacement;
 use super::{
-    signature_positions, Breaks, ElementKind, LaidOutElement, Layout, LayoutOptions, Primitive,
-    StaffGeometry, SystemInfo,
+    Breaks, ElementKind, LaidOutElement, Layout, LayoutOptions, Primitive, StaffGeometry,
+    SystemInfo,
 };
 
 pub(super) struct Engraver<'a> {
@@ -30,7 +35,12 @@ pub(super) struct Engraver<'a> {
     pub(super) margin: f64,
     pub(super) staves: Vec<StaffGeometry>,
     pub(super) out: Layout,
+    /// Font size of every glyph: one em = four staff spaces.
     pub(super) glyph_size: f64,
+    /// Leipzig glyph boxes at this staff space.
+    pub(super) metrics: ScaledMetrics,
+    /// Verovio's engraving constants (MEI units).
+    pub(super) defaults: EngravingDefaults,
     /// Wrap threshold and justification width (see
     /// [`LayoutOptions::system_width`]).
     system_width: Option<f64>,
@@ -38,13 +48,31 @@ pub(super) struct Engraver<'a> {
     breaks: Breaks,
     pub(super) spacing_linear: f64,
     pub(super) spacing_non_linear: f64,
-    /// Staff-line left edge of the system being filled.
-    system_left: f64,
+    /// Pre-scale of the duration spacing for the system being laid out
+    /// (`m_estimatedJustificationRatio`, see [`Self::estimated_ratios`]);
+    /// 1.0 during cast-off.
+    pub(super) estimated_ratio: f64,
+    /// Staff-line left edge of every system (the page margin — the brace
+    /// of a grand staff hangs left of it, in the margin, as in Verovio).
+    pub(super) system_left: f64,
     /// Score index of the first measure on the system being filled.
     system_first_measure: usize,
-    /// Barline x positions of the system being filled (per measure; the
-    /// opening barline is prepended when the system closes).
-    system_barlines: Vec<f64>,
+    /// The measure barlines of the system being filled (x, style); drawn
+    /// when the system closes, once the staves have their final y.
+    system_barlines: Vec<(f64, BarlineStyle)>,
+    /// Index into `out.elements` where the system being filled starts.
+    pub(super) system_first_element: usize,
+    /// The staff each element of `out.elements` was drawn on (parallel
+    /// vector; `None` for system furniture) — the vertical pass reads it.
+    pub(super) element_staff: Vec<Option<usize>>,
+    /// Staff the measure content currently being drawn belongs to.
+    pub(super) drawing_staff: Option<usize>,
+    /// y of the top of the system row being filled (the page top margin
+    /// for the first system, the previous system's bottom aligner plus
+    /// `spacingSystem` after).
+    pub(super) row_top: f64,
+    /// y of the bottom aligner of the last closed system.
+    pub(super) system_bottom: f64,
     /// Where every measure landed (system, column x, staff tops), indexed
     /// by score measure — the system-level tie pass (`ties.rs`) reads it
     /// once all systems are drawn.
@@ -55,39 +83,42 @@ impl<'a> Engraver<'a> {
     pub(super) fn new(score: &'a Score, options: &LayoutOptions) -> Self {
         let sp = options.staff_space;
         let margin = options.margin;
-        // Room for two ledger lines above the treble staff.
-        let top = margin + 3.0 * sp;
-        let mut staves = vec![StaffGeometry {
-            top,
-            space: sp,
-            clef: score.clef,
-        }];
+        let mut staves = vec![StaffGeometry { top: margin, space: sp, clef: score.clef }];
         if score.staves == 2 {
-            // v0: fixed staff distance of 9 spaces between staff bottoms/tops.
-            staves.push(StaffGeometry {
-                top: top + 4.0 * sp + 9.0 * sp,
-                space: sp,
-                clef: Clef::Bass,
-            });
+            staves.push(StaffGeometry { top: margin, space: sp, clef: Clef::Bass });
         }
-        Self {
+        let mut engraver = Self {
             score,
             sp,
             margin,
             staves,
             out: Layout::default(),
-            // SMuFL convention: 1 em = 4 staff spaces.
-            glyph_size: 4.0 * sp,
+            glyph_size: sp * crate::smufl::metrics::EM_IN_STAFF_SPACES,
+            metrics: ScaledMetrics::new(sp),
+            defaults: VEROVIO,
             system_width: options.system_width,
             min_last_justification: options.min_last_justification,
             breaks: options.breaks,
             spacing_linear: options.spacing_linear,
             spacing_non_linear: options.spacing_non_linear,
+            estimated_ratio: 1.0,
             system_left: margin,
             system_first_measure: 0,
             system_barlines: Vec::new(),
+            system_first_element: 0,
+            element_staff: Vec::new(),
+            drawing_staff: None,
+            row_top: margin,
+            system_bottom: margin,
             measure_placements: Vec::new(),
-        }
+        };
+        engraver.place_staves_default();
+        engraver
+    }
+
+    /// A length in MEI units (half staff spaces) as layout px.
+    pub(super) fn units(&self, units: f64) -> f64 {
+        self.defaults.px(units, self.sp)
     }
 
     pub(super) fn push(
@@ -102,14 +133,12 @@ impl<'a> Engraver<'a> {
             // the queryable bounds.
             self.out.bounds_by_id.entry(id.clone()).or_insert(bounds);
         }
-        self.out.elements.push(LaidOutElement {
-            kind,
-            id,
-            primitive,
-            bounds,
-        });
+        self.out.elements.push(LaidOutElement { kind, id, primitive, bounds });
+        self.element_staff.push(self.drawing_staff);
     }
 
+    /// Draw a glyph with its origin at `(x, y)`; its bounds are the real
+    /// Leipzig bounding box at that origin.
     pub(super) fn glyph(
         &mut self,
         kind: ElementKind,
@@ -118,56 +147,59 @@ impl<'a> Engraver<'a> {
         x: f64,
         y: f64,
     ) {
-        // v0: bounds approximate the glyph cell from em fractions (accurate
-        // metadata-driven boxes arrive with the font-metadata port).
-        let w = self.glyph_width(ch);
-        let h = self.glyph_size;
         let size = self.glyph_size;
-        self.push(
-            kind,
-            id,
-            Primitive::Glyph { ch, x, y, size },
-            (x, y - h * 0.5, w, h),
-        );
+        let bounds = self.metrics.get(ch).bounds_at(x, y);
+        self.push(kind, id, Primitive::Glyph { ch, x, y, size }, bounds);
     }
 
-    /// Advance width of a SMuFL glyph at the current size. Notehead-class
-    /// glyphs in Leipzig advance ~1.18 staff spaces; clefs/rests wider.
-    /// v0: fixed table (font-metadata port will replace it).
+    /// Bounding-box width of a glyph at the current size (Verovio
+    /// `Doc::GetGlyphWidth`): for noteheads this is `2 * radius`.
     pub(super) fn glyph_width(&self, ch: char) -> f64 {
-        let spaces = match ch {
-            smufl::NOTEHEAD_WHOLE => 1.7,
-            smufl::NOTEHEAD_HALF | smufl::NOTEHEAD_BLACK => 1.18,
-            smufl::G_CLEF | smufl::F_CLEF => 2.6,
-            smufl::ACCIDENTAL_SHARP => 1.0,
-            smufl::ACCIDENTAL_FLAT => 0.9,
-            smufl::ACCIDENTAL_NATURAL => 0.7,
-            smufl::REST_WHOLE | smufl::REST_HALF => 1.3,
-            smufl::REST_QUARTER => 1.1,
-            smufl::REST_8TH => 1.0,
-            smufl::AUGMENTATION_DOT => 0.4,
-            _ => 1.8, // time-sig digits, brace column
-        };
-        spaces * self.sp
+        self.metrics.width(ch)
+    }
+
+    /// The scaled box of a glyph.
+    pub(super) fn glyph_box(&self, ch: char) -> GlyphBox {
+        self.metrics.get(ch)
     }
 
     pub(super) fn run(mut self) -> Layout {
         let measures = &self.score.measures;
 
+        // Pass 1 — cast-off on the unjustified widths (`CastOffSystems` /
+        // `CastOffEncoding` run on the content laid out at ratio 1). A
+        // break happens BEFORE a measure (never mid-measure — ties and
+        // beams stay intact).
+        let mut systems: Vec<(usize, usize, Vec<MeasureSpacing>)> = Vec::new();
         let mut index = 0;
-        let mut first = true;
-        let mut widest = 0.0f64;
         loop {
-            // Cast-off happens BEFORE a measure (never mid-measure — ties and
-            // beams stay intact), on unjustified widths.
-            let (end, spacings) = self.cast_off_system(index, first);
+            let (end, spacings) = self.cast_off_system(index, systems.is_empty());
+            systems.push((index, end, spacings));
+            index = end;
+            if index >= measures.len() {
+                break;
+            }
+        }
+        let estimates = self.estimated_ratios(&systems);
+
+        // Pass 2 — the page's horizontal layout proper: duration spacing
+        // pre-scaled by the estimated ratio, then exact justification.
+        let mut widest = 0.0f64;
+        for (s, (index, end, _)) in systems.into_iter().enumerate() {
+            let first = s == 0;
+            self.estimated_ratio = estimates[s];
+            let spacings: Vec<MeasureSpacing> =
+                measures[index..end].iter().map(|m| self.measure_spacing(m)).collect();
             let justified =
                 self.system_scale(first, &measures[index..end], &spacings, end == measures.len());
             let scale = justified.map_or(1.0, |(scale, _)| scale);
 
             if !first {
-                self.next_system_row();
+                self.row_top = self.system_bottom + self.units(self.defaults.spacing_system);
+                self.place_staves_default();
             }
+            self.system_first_element = self.out.elements.len();
+            self.system_barlines.clear();
             let mut x = self.begin_system(first);
             self.system_first_measure = index;
             for (i, (measure, spacing)) in measures[index..end].iter().zip(&spacings).enumerate() {
@@ -185,18 +217,12 @@ impl<'a> Engraver<'a> {
                         }
                     }
                 }
-                self.draw_barline(x, measure.right_barline);
-                self.system_barlines.push(x);
+                self.system_barlines.push((x, measure.right_barline));
                 x += advance;
             }
+            self.adjust_staff_spacing();
             self.end_system(x, end);
             widest = widest.max(x);
-
-            index = end;
-            first = false;
-            if index >= measures.len() {
-                break;
-            }
         }
         // Ties are control elements resolved over the whole score, after
         // every system has its geometry (Verovio draws them in the
@@ -205,22 +231,65 @@ impl<'a> Engraver<'a> {
         self.finish(widest)
     }
 
-    /// Thin barline stroke width — Verovio `barLineWidth` 0.30 unit
-    /// (`src/options.cpp` 1236), a unit being half a staff space.
-    pub(super) fn barline_thickness(&self) -> f64 {
-        (self.sp * 0.15).max(1.0)
+
+    /// The estimated justification ratio every system's duration spacing
+    /// is pre-scaled by before the exact justification
+    /// (`CalcAlignmentXPosFunctor::VisitSystem`,
+    /// `src/calcalignmentxposfunctor.cpp` 116–124, and
+    /// `System::EstimateJustificationRatio`, `src/system.cpp` 425–444):
+    /// `(pageContentWidth - nonJustifiable) / justifiable`, dampened by
+    /// 0.95 and never below 0.8, from the cast-off widths
+    /// (`AlignMeasuresFunctor` with `StoreCastOffSystemWidths`,
+    /// `src/doc.cpp` 1104–1107 — at that point only the score's first
+    /// measure carries a scoreDef, so a later system's non-justifiable
+    /// width is just its barlines). Each system takes its own estimate;
+    /// the last system of the score keeps the previous one unless its own
+    /// is smaller (a lone system stays at 1.0 unless compressed). Without
+    /// a system width nothing is justified and the ratio is 1.
+    fn estimated_ratios(&self, systems: &[(usize, usize, Vec<MeasureSpacing>)]) -> Vec<f64> {
+        let Some(width) = self.system_width else {
+            return vec![1.0; systems.len()];
+        };
+        let content_width = width - 2.0 * self.margin;
+        let mut current = 1.0f64;
+        let mut out = Vec::with_capacity(systems.len());
+        for (s, (start, end, spacings)) in systems.iter().enumerate() {
+            let is_last = s + 1 == systems.len();
+            let justifiable: f64 = spacings.iter().map(MeasureSpacing::width).sum();
+            let opening = if s == 0 { self.system_start_x(true) - self.margin } else { 0.0 };
+            let non_justifiable = opening
+                + self.score.measures[*start..*end]
+                    .iter()
+                    .map(|m| self.measure_barline_advance(m))
+                    .sum::<f64>();
+            let ratio = if justifiable > 0.0 {
+                ((content_width - non_justifiable) / justifiable * 0.95).max(0.8)
+            } else {
+                1.0
+            };
+            if !is_last || ratio < current {
+                current = ratio;
+            }
+            out.push(current);
+        }
+        out
     }
 
-    /// Thick barline stroke width — `thickBarlineThickness` 1.0 unit
-    /// (`src/options.cpp` 1549).
+    /// Thin barline stroke width — `barLineWidth` 0.30 unit, never under
+    /// one device pixel so the line stays visible at small sizes.
+    pub(super) fn barline_thickness(&self) -> f64 {
+        self.units(self.defaults.bar_line_width).max(1.0)
+    }
+
+    /// Thick barline stroke width — `thickBarlineThickness` 1.0 unit.
     fn thick_barline_thickness(&self) -> f64 {
-        0.5 * self.sp
+        self.units(self.defaults.thick_barline_thickness)
     }
 
     /// Gap between the lines of a compound barline — `barLineSeparation`
-    /// 0.8 unit (`src/options.cpp` 1232).
+    /// 0.8 unit.
     fn barline_separation(&self) -> f64 {
-        0.4 * self.sp
+        self.units(self.defaults.bar_line_separation)
     }
 
     /// A measure's right barline at `x` (`View::DrawBarLine`,
@@ -250,9 +319,12 @@ impl<'a> Engraver<'a> {
         }
     }
 
-    /// Staff-line advance past a measure's barline: the plain gap for a
-    /// single barline; for the end barline the staff lines run to the thick
-    /// line's right edge.
+    /// Staff-line advance past a measure's barline: the measure ends at
+    /// the barline's right edge (`ALIGNMENT_MEASURE_END` sits at the
+    /// barline's bounding-box right plus `rightMarginRightBarLine` 0,
+    /// `AdjustXPosFunctor::VisitLayerElement`, `src/adjustxposfunctor.cpp`
+    /// 146–154), and the next measure starts there. For the end barline
+    /// the staff lines run to the thick line's right edge.
     fn measure_barline_advance(&self, measure: &Measure) -> f64 {
         match measure.right_barline {
             BarlineStyle::Single => self.barline_advance(),
@@ -263,9 +335,10 @@ impl<'a> Engraver<'a> {
         }
     }
 
-    /// Staff-line gap after a measure's barline before the next measure.
+    /// Staff-line gap after a thin barline before the next measure: half
+    /// the barline's width (its bounding-box right edge).
     fn barline_advance(&self) -> f64 {
-        0.4 * self.sp
+        self.barline_thickness() / 2.0
     }
 
     /// Decide which measures from `start` fill the next system, without
@@ -274,8 +347,30 @@ impl<'a> Engraver<'a> {
     /// first measure of a system: a break flag on the very first measure
     /// would otherwise open an empty system
     /// (`CastOffEncodingFunctor::VisitSb`).
+    ///
+    /// Width rule (`CastOffSystemsFunctor::VisitMeasure`,
+    /// `src/castofffunctor.cpp` 117): a measure breaks the system when
+    /// `drawingXRel + width - m_shift + m_currentScoreDefWidth` exceeds
+    /// the page content width, where the measures' x and widths are those
+    /// of the single un-cast-off content system (`m_shift` is the x of the
+    /// system's first measure there). Two consequences the goldens
+    /// confirm:
+    ///
+    /// * only the first measure of the score carries a scoreDef (clef, key
+    ///   and time signature) in that content system, so the first system's
+    ///   budget includes its opening furniture while every later system is
+    ///   filled as if it had none — its clef and key signature are paid
+    ///   for by justification (compression) afterwards;
+    /// * `m_currentScoreDefWidth` is zero for MusicXML input in 6.2.1: it
+    ///   is read from the *target* page's drawing scoreDef (`VisitSystem`,
+    ///   217–221), a page created just before the cast-off whose scoreDef
+    ///   has no drawing width yet (`View::SetScoreDefDrawingWidth` runs
+    ///   when a page is drawn); only a mid-score `<scoreDef>`
+    ///   (`VisitScoreDef`, 205) would set it.
     fn cast_off_system(&self, start: usize, first: bool) -> (usize, Vec<MeasureSpacing>) {
-        let mut x = self.system_start_x(first);
+        // The content-system x of the first measure: the opening scoreDef
+        // sits inside the score's first measure only.
+        let mut x = if first { self.system_start_x(true) } else { self.margin };
         let mut end = start;
         let mut spacings = Vec::new();
         for (index, measure) in self.score.measures.iter().enumerate().skip(start) {
@@ -334,50 +429,23 @@ impl<'a> Engraver<'a> {
         Some((scale, target))
     }
 
-    /// Where the first measure of a system starts (the x `begin_system`
-    /// returns), computed without drawing.
-    fn system_start_x(&self, first: bool) -> f64 {
-        let mut x = self.margin;
-        if self.score.staves == 2 {
-            x += self.brace_advance();
-        }
-        x += self.clef_advance();
-        x += self.key_signature_width();
-        if first {
-            x += self.time_signature_advance();
-        }
-        x + self.sp // breathing room before the first note
-    }
-
-    /// Open a system at the left margin: brace, clefs, key signature — and
-    /// the time signature on the first system only (engraving convention).
-    /// Returns the x where the first measure starts (`system_start_x`).
-    fn begin_system(&mut self, first: bool) -> f64 {
-        self.system_barlines.clear();
-        let mut x = self.margin;
-        if self.score.staves == 2 {
-            x += self.draw_brace(x);
-        }
-        self.system_left = x;
-        x += self.draw_clefs(x);
-        x += self.draw_key_signature(x);
-        if first {
-            x += self.draw_time_signature(x);
-        }
-        x + self.sp // breathing room before the first note
-    }
-
-    /// Close the system being filled: staff lines + opening barline, and
-    /// record its [`SystemInfo`]. `measure_end` is the score index one past
-    /// the system's last measure.
+    /// Close the system being filled: brace, staff lines, opening barline,
+    /// measure barlines, and record its [`SystemInfo`]. `measure_end` is
+    /// the score index one past the system's last measure.
     fn end_system(&mut self, right: f64, measure_end: usize) {
-        let brace_inset = if self.score.staves == 2 { 1.2 * self.sp } else { 0.0 };
-        let left = self.system_left - brace_inset;
+        let left = self.system_left;
+        if self.score.staves == 2 {
+            self.draw_brace(left);
+        }
         self.draw_staff_lines(left, right);
-        let measures: Range<usize> = self.system_first_measure..measure_end;
-        let mut barline_x = Vec::with_capacity(self.system_barlines.len() + 1);
+        let barlines = std::mem::take(&mut self.system_barlines);
+        let mut barline_x = Vec::with_capacity(barlines.len() + 1);
         barline_x.push(left);
-        barline_x.append(&mut self.system_barlines);
+        for (x, style) in barlines {
+            self.draw_barline(x, style);
+            barline_x.push(x);
+        }
+        let measures: Range<usize> = self.system_first_measure..measure_end;
         self.out.systems.push(SystemInfo {
             index: self.out.systems.len(),
             measure_count: measures.len(),
@@ -389,32 +457,17 @@ impl<'a> Engraver<'a> {
         });
     }
 
-    /// Move the staff grid down one system row.
-    fn next_system_row(&mut self) {
-        // Below-ledger room for this row + above-ledger room for the next
-        // + a two-space system gap.
-        let stride =
-            self.staves.last().unwrap().bottom() - self.staves[0].top + 8.0 * self.sp;
-        for staff in &mut self.staves {
-            staff.top += stride;
-        }
-    }
-
     fn finish(mut self, right: f64) -> Layout {
         self.out.width = right + self.margin;
-        let bottom = self
-            .staves
-            .last()
-            .map(|s| s.bottom())
-            .unwrap_or(self.margin)
-            // Room for two ledger lines below.
-            + 3.0 * self.sp;
-        self.out.height = bottom + self.margin;
+        // The last system's bottom aligner (half a staff spacing below the
+        // last staff, or its overflow) closes the page content.
+        self.out.height = self.system_bottom + self.margin;
         self.out
     }
 
     fn draw_staff_lines(&mut self, left: f64, right: f64) {
-        let thickness = (self.sp * 0.08).max(1.0);
+        // `staffLineWidth` 0.15 unit, never under one device pixel.
+        let thickness = self.units(self.defaults.staff_line_width).max(1.0);
         for staff in 0..self.staves.len() {
             for line in 0..5 {
                 let y = self.staves[staff].line_y(line);
@@ -436,109 +489,5 @@ impl<'a> Engraver<'a> {
             Primitive::Line { x1: left, y1: top, x2: left, y2: bottom, thickness: bar_thickness },
             (left - bar_thickness / 2.0, top, bar_thickness, bottom - top),
         );
-    }
-
-    fn draw_brace(&mut self, x: f64) -> f64 {
-        let top = self.staves[0].top;
-        let bottom = self.staves[1].bottom();
-        // The brace glyph spans one em per staff; scale to the system.
-        let size = bottom - top;
-        self.push(
-            ElementKind::Brace,
-            None,
-            Primitive::Glyph { ch: smufl::BRACE, x, y: bottom, size },
-            (x, top, 1.0 * self.sp, bottom - top),
-        );
-        self.brace_advance()
-    }
-
-    fn brace_advance(&self) -> f64 {
-        1.6 * self.sp
-    }
-
-    fn draw_clefs(&mut self, x: f64) -> f64 {
-        for i in 0..self.staves.len() {
-            let (ch, line) = match self.staves[i].clef {
-                Clef::Treble => (smufl::G_CLEF, 3), // G line, second from bottom
-                Clef::Bass => (smufl::F_CLEF, 1),   // F line, second from top
-            };
-            let y = self.staves[i].line_y(line);
-            self.glyph(ElementKind::Clef, None, ch, x + 0.3 * self.sp, y);
-        }
-        self.clef_advance()
-    }
-
-    fn clef_advance(&self) -> f64 {
-        3.4 * self.sp
-    }
-
-    /// Width the key signature advances (zero for C major / A minor):
-    /// one glyph step per accidental plus a gap.
-    fn key_signature_width(&self) -> f64 {
-        let fifths = self.score.fifths;
-        if fifths == 0 {
-            return 0.0;
-        }
-        let ch = if fifths > 0 {
-            smufl::ACCIDENTAL_SHARP
-        } else {
-            smufl::ACCIDENTAL_FLAT
-        };
-        let step_width = self.glyph_width(ch) + 0.1 * self.sp;
-        fifths.unsigned_abs() as f64 * step_width + 0.6 * self.sp
-    }
-
-    fn draw_key_signature(&mut self, x: f64) -> f64 {
-        let fifths = self.score.fifths;
-        if fifths == 0 {
-            return 0.0;
-        }
-        let count = fifths.unsigned_abs() as usize;
-        let sharp = fifths > 0;
-        let ch = if sharp {
-            smufl::ACCIDENTAL_SHARP
-        } else {
-            smufl::ACCIDENTAL_FLAT
-        };
-        let step_width = self.glyph_width(ch) + 0.1 * self.sp;
-        for i in 0..self.staves.len() {
-            let positions = signature_positions(self.staves[i].clef, sharp);
-            for (k, (_step, half_steps_below_top)) in positions.iter().take(count).enumerate() {
-                let y = self.staves[i].top + *half_steps_below_top as f64 * self.sp * 0.5;
-                self.glyph(
-                    ElementKind::KeySignature,
-                    None,
-                    ch,
-                    x + k as f64 * step_width,
-                    y,
-                );
-            }
-        }
-        self.key_signature_width()
-    }
-
-    fn draw_time_signature(&mut self, x: f64) -> f64 {
-        let beats = self.score.beats_per_measure;
-        for i in 0..self.staves.len() {
-            // Numerator sits on the second line from the top, denominator on
-            // the fourth (SMuFL digits are centered on the baseline point).
-            let num_y = self.staves[i].line_y(1);
-            let den_y = self.staves[i].line_y(3);
-            for (value, y) in [(beats as u32, num_y), (4u32, den_y)] {
-                // v0 subset: beats ≤ 9 (single digit).
-                self.glyph(
-                    ElementKind::TimeSignature,
-                    None,
-                    smufl::time_sig_digit(value.min(9)),
-                    x,
-                    y,
-                );
-            }
-        }
-        self.time_signature_advance()
-    }
-
-    fn time_signature_advance(&self) -> f64 {
-        2.4 * self.sp
     }
 }

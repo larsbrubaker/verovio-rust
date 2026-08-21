@@ -8,16 +8,25 @@
 //! `// v0:`.
 //!
 //! Module layout: this file holds the public types and options;
-//! [`engraver`] runs systems (cast-off, staff furniture), [`spacing`] places
-//! the onset columns of a measure, [`justify`] stretches them to the
-//! system width, [`elements`] engraves notes/rests, [`ties`] resolves and
-//! draws ties over the finished systems.
+//! [`defaults`] the reference's engraving constants, [`engraver`] runs
+//! systems (cast-off, staff furniture), [`scoredef`] opens each system
+//! (brace, clefs, signatures), [`vertical`] spaces the staves,
+//! [`geometry`] places the parts of an event and their ink boxes,
+//! [`spacing`] places the onset columns of a measure, [`justify`]
+//! stretches them to the system width, [`elements`] engraves notes/rests,
+//! [`ties`] resolves and draws ties over the finished systems.
 
+mod defaults;
 mod elements;
 mod engraver;
+mod geometry;
 mod justify;
+mod scoredef;
 mod spacing;
 mod ties;
+mod vertical;
+
+pub use defaults::{EngravingDefaults, VEROVIO as ENGRAVING_DEFAULTS};
 
 use std::collections::HashMap;
 use std::ops::Range;

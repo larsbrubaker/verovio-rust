@@ -152,8 +152,14 @@ fn note_dots_move_off_lines() {
             ),
         );
         let layout = engrave(&xml);
-        let head = layout.bounds_by_id["note-0"];
-        let head_y = head.1 + head.3 * 0.5;
+        // The notehead's origin y (its bounds are the real Leipzig box,
+        // which is not symmetric for the half notehead).
+        let head_y = glyph_y(
+            of_kind(&layout, ElementKind::Notehead)
+                .into_iter()
+                .find(|e| e.id.as_deref() == Some("note-0"))
+                .unwrap(),
+        );
         let dots = of_kind(&layout, ElementKind::Dot);
         assert_eq!(dots.len(), 1, "{clef} {step}{octave}: one dot");
         let expected = if on_line { head_y - 0.5 * SP } else { head_y };
@@ -336,7 +342,8 @@ fn end_barline_only_from_encoded_light_heavy() {
                     barlines.iter().all(|b| line(b).1 == thin),
                     "{name}: all thin"
                 );
-                assert_eq!(system.right, thin_x + 0.4 * SP, "{name}: plain barline gap");
+                // The staff lines run to the barline's right edge.
+                assert_eq!(system.right, thin_x + thin / 2.0, "{name}: plain barline gap");
             }
             BarlineStyle::End => {
                 assert_eq!(barlines.len(), 3, "{name}: opening + thin + thick");

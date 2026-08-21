@@ -207,7 +207,10 @@ fn encoded_breaks_without_flags_keep_one_system() {
     });
     assert_eq!(layout.systems.len(), 1);
     assert_eq!(layout.systems[0].measure_count, 6);
-    assert!(layout.width > 300.0, "encoded mode does not wrap to the width");
+    // Encoded mode does not wrap to the width — but the one system is
+    // still justified to it (compressed, as Verovio's `JustifyX` does
+    // whenever a page width is set).
+    assert!((layout.width - 300.0).abs() < 1e-6, "justified to the width: {}", layout.width);
 }
 
 /// Column advance from one onset to the next, read off the notehead bounds.
@@ -256,7 +259,9 @@ fn linear_spacing_makes_a_half_note_advance_twice_a_quarter() {
 #[test]
 fn spacing_follows_verovio_power_law_at_default_unit() {
     // At Verovio's default unit (9 px = half a staff space, so staff_space
-    // 18) a quarter note advances pow(256, 0.6) * 0.25 * 10 px.
+    // 18) a quarter note advances pow(256, 0.6) * 0.25 * 10 px — returned
+    // as an `int` by `Alignment::HorizontalSpaceForDuration`
+    // (`src/horizontalaligner.cpp` 767), so the fraction is dropped.
     let xml = single_measure(FOUR_QUARTERS);
     let mut toolkit = Toolkit::new();
     toolkit.load_music_xml(&xml).unwrap();
@@ -264,21 +269,23 @@ fn spacing_follows_verovio_power_law_at_default_unit() {
         staff_space: 18.0,
         ..LayoutOptions::default()
     });
-    let expected = 256f64.powf(0.6) * 0.25 * 10.0;
+    let expected = (256f64.powf(0.6) * 0.25 * 10.0).floor();
     for advance in advances(&toolkit, &["note-0", "note-1", "note-2", "note-3"]) {
         assert!(
             (advance - expected).abs() < 1e-9,
             "quarter advance {advance} vs Verovio {expected}"
         );
     }
-    // spacing_linear scales the advance proportionally.
+    // spacing_linear scales the advance proportionally (before the
+    // truncation).
     toolkit.layout(&LayoutOptions {
         staff_space: 18.0,
         spacing_linear: 0.5,
         ..LayoutOptions::default()
     });
+    let expected = (256f64.powf(0.6) * 0.5 * 10.0).floor();
     for advance in advances(&toolkit, &["note-0", "note-1", "note-2", "note-3"]) {
-        assert!((advance - 2.0 * expected).abs() < 1e-9, "{advance}");
+        assert!((advance - expected).abs() < 1e-9, "{advance}");
     }
 }
 
