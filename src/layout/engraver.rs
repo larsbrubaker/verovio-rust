@@ -1,0 +1,353 @@
+//! The system-level engraver: walks the measures, casts them off into
+//! systems (greedy width or encoded breaks), and draws the staff furniture
+//! (staff lines, brace, clefs, signatures, barlines). Measure content is in
+//! `spacing.rs` (onset columns) and `elements.rs` (notes, rests, ties).
+
+use std::ops::Range;
+
+use crate::score::{Clef, Score};
+use crate::smufl;
+
+use super::{
+    signature_positions, Breaks, ElementKind, LaidOutElement, Layout, LayoutOptions, Primitive,
+    StaffGeometry, SystemInfo,
+};
+
+pub(super) struct Engraver<'a> {
+    pub(super) score: &'a Score,
+    pub(super) sp: f64,
+    pub(super) margin: f64,
+    pub(super) staves: Vec<StaffGeometry>,
+    pub(super) out: Layout,
+    pub(super) glyph_size: f64,
+    /// Wrap threshold (see [`LayoutOptions::system_width`]).
+    system_width: Option<f64>,
+    breaks: Breaks,
+    pub(super) spacing_linear: f64,
+    pub(super) spacing_non_linear: f64,
+    /// Staff-line left edge of the system being filled.
+    system_left: f64,
+    /// Measures placed in the system being filled.
+    measures_in_system: usize,
+    /// Score index of the first measure on the system being filled.
+    system_first_measure: usize,
+    /// Barline x positions of the system being filled (per measure; the
+    /// opening barline is prepended when the system closes).
+    system_barlines: Vec<f64>,
+}
+
+impl<'a> Engraver<'a> {
+    pub(super) fn new(score: &'a Score, options: &LayoutOptions) -> Self {
+        let sp = options.staff_space;
+        let margin = options.margin;
+        // Room for two ledger lines above the treble staff.
+        let top = margin + 3.0 * sp;
+        let mut staves = vec![StaffGeometry {
+            top,
+            space: sp,
+            clef: Clef::Treble,
+        }];
+        if score.staves == 2 {
+            // v0: fixed staff distance of 9 spaces between staff bottoms/tops.
+            staves.push(StaffGeometry {
+                top: top + 4.0 * sp + 9.0 * sp,
+                space: sp,
+                clef: Clef::Bass,
+            });
+        }
+        Self {
+            score,
+            sp,
+            margin,
+            staves,
+            out: Layout::default(),
+            // SMuFL convention: 1 em = 4 staff spaces.
+            glyph_size: 4.0 * sp,
+            system_width: options.system_width,
+            breaks: options.breaks,
+            spacing_linear: options.spacing_linear,
+            spacing_non_linear: options.spacing_non_linear,
+            system_left: margin,
+            measures_in_system: 0,
+            system_first_measure: 0,
+            system_barlines: Vec::new(),
+        }
+    }
+
+    pub(super) fn push(
+        &mut self,
+        kind: ElementKind,
+        id: Option<String>,
+        primitive: Primitive,
+        bounds: (f64, f64, f64, f64),
+    ) {
+        if let Some(id) = &id {
+            // First primitive of an id (the notehead / the rest glyph) owns
+            // the queryable bounds.
+            self.out.bounds_by_id.entry(id.clone()).or_insert(bounds);
+        }
+        self.out.elements.push(LaidOutElement {
+            kind,
+            id,
+            primitive,
+            bounds,
+        });
+    }
+
+    pub(super) fn glyph(
+        &mut self,
+        kind: ElementKind,
+        id: Option<String>,
+        ch: char,
+        x: f64,
+        y: f64,
+    ) {
+        // v0: bounds approximate the glyph cell from em fractions (accurate
+        // metadata-driven boxes arrive with the font-metadata port).
+        let w = self.glyph_width(ch);
+        let h = self.glyph_size;
+        let size = self.glyph_size;
+        self.push(
+            kind,
+            id,
+            Primitive::Glyph { ch, x, y, size },
+            (x, y - h * 0.5, w, h),
+        );
+    }
+
+    /// Advance width of a SMuFL glyph at the current size. Notehead-class
+    /// glyphs in Leipzig advance ~1.18 staff spaces; clefs/rests wider.
+    /// v0: fixed table (font-metadata port will replace it).
+    pub(super) fn glyph_width(&self, ch: char) -> f64 {
+        let spaces = match ch {
+            smufl::NOTEHEAD_WHOLE => 1.7,
+            smufl::NOTEHEAD_HALF | smufl::NOTEHEAD_BLACK => 1.18,
+            smufl::G_CLEF | smufl::F_CLEF => 2.6,
+            smufl::ACCIDENTAL_SHARP => 1.0,
+            smufl::ACCIDENTAL_FLAT => 0.9,
+            smufl::ACCIDENTAL_NATURAL => 0.7,
+            smufl::REST_WHOLE | smufl::REST_HALF => 1.3,
+            smufl::REST_QUARTER => 1.1,
+            smufl::REST_8TH => 1.0,
+            smufl::AUGMENTATION_DOT => 0.4,
+            _ => 1.8, // time-sig digits, brace column
+        };
+        spaces * self.sp
+    }
+
+    pub(super) fn run(mut self) -> Layout {
+        let measures = self.score.measures.clone();
+        let barline_advance = 0.4 * self.sp;
+
+        let mut x = self.begin_system(true);
+        let mut widest = x;
+        for (index, measure) in measures.iter().enumerate() {
+            // Cast-off happens BEFORE a measure (never mid-measure — ties and
+            // beams stay intact), and never before the first measure of a
+            // system: a break flag on the very first measure would otherwise
+            // open an empty system (`CastOffEncodingFunctor::VisitSb`).
+            let break_before = self.measures_in_system > 0
+                && match self.breaks {
+                    // Verovio `CastOffEncodingDoc`: `<sb/>` decides, width
+                    // is ignored.
+                    Breaks::Encoded => measure.system_break_before,
+                    // Greedy width fill (`CastOffDoc`).
+                    Breaks::Auto => self.system_width.is_some_and(|max_width| {
+                        let projected =
+                            x + self.measure_width(measure) + barline_advance + self.margin;
+                        projected > max_width
+                    }),
+                };
+            if break_before {
+                self.end_system(x, index);
+                widest = widest.max(x);
+                self.next_system_row();
+                x = self.begin_system(false);
+                self.system_first_measure = index;
+            }
+            x = self.draw_measure(measure, x);
+            // Measure barline across the system.
+            let top = self.staves[0].top;
+            let bottom = self.staves.last().unwrap().bottom();
+            let thickness = (self.sp * 0.12).max(1.0);
+            self.push(
+                ElementKind::Barline,
+                None,
+                Primitive::Line { x1: x, y1: top, x2: x, y2: bottom, thickness },
+                (x - thickness / 2.0, top, thickness, bottom - top),
+            );
+            self.system_barlines.push(x);
+            x += barline_advance;
+            self.measures_in_system += 1;
+        }
+        self.end_system(x, measures.len());
+        widest = widest.max(x);
+        self.finish(widest)
+    }
+
+    /// Open a system at the left margin: brace, clefs, key signature — and
+    /// the time signature on the first system only (engraving convention).
+    /// Returns the x where the first measure starts.
+    fn begin_system(&mut self, first: bool) -> f64 {
+        self.measures_in_system = 0;
+        self.system_barlines.clear();
+        let mut x = self.margin;
+        if self.score.staves == 2 {
+            x += self.draw_brace(x);
+        }
+        self.system_left = x;
+        x += self.draw_clefs(x);
+        x += self.draw_key_signature(x);
+        if first {
+            x += self.draw_time_signature(x);
+        }
+        x + self.sp // breathing room before the first note
+    }
+
+    /// Close the system being filled: staff lines + opening barline, and
+    /// record its [`SystemInfo`]. `measure_end` is the score index one past
+    /// the system's last measure.
+    fn end_system(&mut self, right: f64, measure_end: usize) {
+        let brace_inset = if self.score.staves == 2 { 1.2 * self.sp } else { 0.0 };
+        let left = self.system_left - brace_inset;
+        self.draw_staff_lines(left, right);
+        let measures: Range<usize> = self.system_first_measure..measure_end;
+        let mut barline_x = Vec::with_capacity(self.system_barlines.len() + 1);
+        barline_x.push(left);
+        barline_x.append(&mut self.system_barlines);
+        self.out.systems.push(SystemInfo {
+            index: self.out.systems.len(),
+            measure_count: measures.len(),
+            measures,
+            left,
+            right,
+            staff_top: self.staves[0].top,
+            barline_x,
+        });
+    }
+
+    /// Move the staff grid down one system row.
+    fn next_system_row(&mut self) {
+        // Below-ledger room for this row + above-ledger room for the next
+        // + a two-space system gap.
+        let stride =
+            self.staves.last().unwrap().bottom() - self.staves[0].top + 8.0 * self.sp;
+        for staff in &mut self.staves {
+            staff.top += stride;
+        }
+    }
+
+    fn finish(mut self, right: f64) -> Layout {
+        self.out.width = right + self.margin;
+        let bottom = self
+            .staves
+            .last()
+            .map(|s| s.bottom())
+            .unwrap_or(self.margin)
+            // Room for two ledger lines below.
+            + 3.0 * self.sp;
+        self.out.height = bottom + self.margin;
+        self.out
+    }
+
+    fn draw_staff_lines(&mut self, left: f64, right: f64) {
+        let thickness = (self.sp * 0.08).max(1.0);
+        for staff in 0..self.staves.len() {
+            for line in 0..5 {
+                let y = self.staves[staff].line_y(line);
+                self.push(
+                    ElementKind::StaffLine,
+                    None,
+                    Primitive::Line { x1: left, y1: y, x2: right, y2: y, thickness },
+                    (left, y - thickness / 2.0, right - left, thickness),
+                );
+            }
+        }
+        // Opening barline connecting the system.
+        let top = self.staves[0].top;
+        let bottom = self.staves.last().unwrap().bottom();
+        let bar_thickness = (self.sp * 0.12).max(1.0);
+        self.push(
+            ElementKind::Barline,
+            None,
+            Primitive::Line { x1: left, y1: top, x2: left, y2: bottom, thickness: bar_thickness },
+            (left - bar_thickness / 2.0, top, bar_thickness, bottom - top),
+        );
+    }
+
+    fn draw_brace(&mut self, x: f64) -> f64 {
+        let top = self.staves[0].top;
+        let bottom = self.staves[1].bottom();
+        // The brace glyph spans one em per staff; scale to the system.
+        let size = bottom - top;
+        self.push(
+            ElementKind::Brace,
+            None,
+            Primitive::Glyph { ch: smufl::BRACE, x, y: bottom, size },
+            (x, top, 1.0 * self.sp, bottom - top),
+        );
+        1.6 * self.sp
+    }
+
+    fn draw_clefs(&mut self, x: f64) -> f64 {
+        for i in 0..self.staves.len() {
+            let (ch, line) = match self.staves[i].clef {
+                Clef::Treble => (smufl::G_CLEF, 3), // G line, second from bottom
+                Clef::Bass => (smufl::F_CLEF, 1),   // F line, second from top
+            };
+            let y = self.staves[i].line_y(line);
+            self.glyph(ElementKind::Clef, None, ch, x + 0.3 * self.sp, y);
+        }
+        3.4 * self.sp
+    }
+
+    fn draw_key_signature(&mut self, x: f64) -> f64 {
+        let fifths = self.score.fifths;
+        if fifths == 0 {
+            return 0.0;
+        }
+        let count = fifths.unsigned_abs() as usize;
+        let sharp = fifths > 0;
+        let ch = if sharp {
+            smufl::ACCIDENTAL_SHARP
+        } else {
+            smufl::ACCIDENTAL_FLAT
+        };
+        let step_width = self.glyph_width(ch) + 0.1 * self.sp;
+        for i in 0..self.staves.len() {
+            let positions = signature_positions(self.staves[i].clef, sharp);
+            for (k, (_step, half_steps_below_top)) in positions.iter().take(count).enumerate() {
+                let y = self.staves[i].top + *half_steps_below_top as f64 * self.sp * 0.5;
+                self.glyph(
+                    ElementKind::KeySignature,
+                    None,
+                    ch,
+                    x + k as f64 * step_width,
+                    y,
+                );
+            }
+        }
+        count as f64 * step_width + 0.6 * self.sp
+    }
+
+    fn draw_time_signature(&mut self, x: f64) -> f64 {
+        let beats = self.score.beats_per_measure;
+        for i in 0..self.staves.len() {
+            // Numerator sits on the second line from the top, denominator on
+            // the fourth (SMuFL digits are centered on the baseline point).
+            let num_y = self.staves[i].line_y(1);
+            let den_y = self.staves[i].line_y(3);
+            for (value, y) in [(beats as u32, num_y), (4u32, den_y)] {
+                // v0 subset: beats ≤ 9 (single digit).
+                self.glyph(
+                    ElementKind::TimeSignature,
+                    None,
+                    smufl::time_sig_digit(value.min(9)),
+                    x,
+                    y,
+                );
+            }
+        }
+        2.4 * self.sp
+    }
+}

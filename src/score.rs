@@ -102,6 +102,10 @@ impl Event {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Measure {
     pub voices: [Vec<Event>; 2],
+    /// An encoded system break precedes this measure (MusicXML
+    /// `<print new-system="yes"/>`, Verovio's `<sb/>`). Honored when
+    /// laying out with `Breaks::Encoded`.
+    pub system_break_before: bool,
 }
 
 /// Clef of a staff.

@@ -1,0 +1,228 @@
+//! The engraving pass: positions every element of the score in **y-down
+//! logical pixels** from the top-left of the score box. Rendering converts
+//! to agg-gui's y-up world at draw time (`render.rs`).
+//!
+//! Ports the v0 slice of Verovio's layout (`src/view_element.cpp`,
+//! `src/note.cpp`, `src/beam.cpp` for the pair rule, `src/keysig.cpp` for
+//! signature positions, `src/horizontalaligner.cpp` for duration spacing,
+//! `src/castofffunctor.cpp` for system breaks). Simplifications are marked
+//! `// v0:`.
+//!
+//! Module layout: this file holds the public types and options;
+//! [`engraver`] runs systems (cast-off, staff furniture), [`spacing`] places
+//! the onset columns of a measure, [`elements`] engraves notes/rests/ties.
+
+mod elements;
+mod engraver;
+mod spacing;
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::score::{Clef, Pitch, Score};
+
+/// What an element is (feedback code keys off this).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementKind {
+    StaffLine,
+    LedgerLine,
+    Barline,
+    Brace,
+    Clef,
+    KeySignature,
+    TimeSignature,
+    Notehead,
+    Stem,
+    Flag,
+    Beam,
+    Dot,
+    Accidental,
+    Rest,
+    Tie,
+}
+
+/// A positioned drawable.
+#[derive(Debug, Clone)]
+pub enum Primitive {
+    /// Stroked segment with the given thickness.
+    Line { x1: f64, y1: f64, x2: f64, y2: f64, thickness: f64 },
+    /// A SMuFL glyph drawn at a baseline point.
+    Glyph { ch: char, x: f64, y: f64, size: f64 },
+    /// Filled tie/slur: a cubic arc from (x1,y1) to (x2,y2) bulging toward
+    /// `bulge` pixels (positive = downward in y-down space), drawn as two
+    /// stacked cubics for the classic tapered look.
+    Tie { x1: f64, y1: f64, x2: f64, y2: f64, bulge: f64 },
+}
+
+/// One laid-out element. `id` is present for addressable elements
+/// (noteheads, rests) and shared by a note's stem/flag/dot/accidental so a
+/// recolor covers the whole note.
+#[derive(Debug, Clone)]
+pub struct LaidOutElement {
+    pub kind: ElementKind,
+    pub id: Option<String>,
+    pub primitive: Primitive,
+    /// Axis-aligned bounds in y-down layout space.
+    pub bounds: (f64, f64, f64, f64),
+}
+
+/// A timemap moment: every note id sounding at an onset (document order —
+/// treble voice then bass), mirroring Verovio's timemap API.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimemapEntry {
+    pub onset_units: i32,
+    pub note_ids: Vec<String>,
+}
+
+/// How measures are cast off into systems — Verovio's `--breaks` option
+/// reduced to the two modes the subset needs (`src/options.cpp`
+/// `s_breaks`, `src/doc.cpp` `CastOffDoc` / `CastOffEncodingDoc`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Breaks {
+    /// Greedy width cast-off against [`LayoutOptions::system_width`]
+    /// (`CastOffDoc`); `system_width: None` keeps one endless system.
+    #[default]
+    Auto,
+    /// Break exactly where the score encodes a system break
+    /// (`Measure::system_break_before`, from `<print new-system="yes"/>`),
+    /// ignoring `system_width` (`CastOffEncodingDoc`). A break flagged on
+    /// the first measure never opens an empty system
+    /// (`CastOffEncodingFunctor::VisitSb`).
+    Encoded,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutOptions {
+    /// Distance between adjacent staff lines, px. Everything scales off this.
+    pub staff_space: f64,
+    /// Left/right/top margins around the system, px.
+    pub margin: f64,
+    /// Wrap measures into a new system (row) when the next measure would
+    /// cross this width — Verovio's page-width line breaking
+    /// (`src/castofffunctor.cpp` `CastOffSystemsFunctor`) reduced to the
+    /// greedy measure fill. `None` engraves one endless system. Only
+    /// consulted with [`Breaks::Auto`].
+    pub system_width: Option<f64>,
+    /// System-break policy (Verovio `--breaks`).
+    pub breaks: Breaks,
+    /// Verovio `--spacing-linear` (default 0.25): the linear factor of the
+    /// duration → distance law.
+    pub spacing_linear: f64,
+    /// Verovio `--spacing-non-linear` (default 0.6): the exponent of the
+    /// duration → distance law; 1.0 makes spacing proportional to time.
+    pub spacing_non_linear: f64,
+}
+
+impl Default for LayoutOptions {
+    fn default() -> Self {
+        Self {
+            staff_space: 10.0,
+            margin: 24.0,
+            system_width: None,
+            breaks: Breaks::Auto,
+            // Verovio `src/options.cpp`: m_spacingLinear.Init(0.25, …),
+            // m_spacingNonLinear.Init(0.6, …).
+            spacing_linear: 0.25,
+            spacing_non_linear: 0.6,
+        }
+    }
+}
+
+/// Geometry of one engraved system (row), in y-down layout space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemInfo {
+    /// 0-based system index, top to bottom.
+    pub index: usize,
+    /// Number of measures on this system.
+    pub measure_count: usize,
+    /// Score measure indices (`Score::measures`) placed on this system.
+    pub measures: Range<usize>,
+    /// x of the staff lines' left edge (the opening barline).
+    pub left: f64,
+    /// x of the staff lines' right edge (just past the last measure's
+    /// barline, which is `barline_x.last()`).
+    pub right: f64,
+    /// y of the top staff's top line.
+    pub staff_top: f64,
+    /// Every barline x on the system, left → right: the opening barline
+    /// first, then one per measure.
+    pub barline_x: Vec<f64>,
+}
+
+/// The engraved result.
+#[derive(Debug, Clone, Default)]
+pub struct Layout {
+    pub elements: Vec<LaidOutElement>,
+    pub timemap: Vec<TimemapEntry>,
+    pub width: f64,
+    pub height: f64,
+    /// Notehead bounds by id (cursor placement, hit tests).
+    pub bounds_by_id: HashMap<String, (f64, f64, f64, f64)>,
+    /// Per-system geometry, top to bottom.
+    pub systems: Vec<SystemInfo>,
+}
+
+/// Staff-position bookkeeping for one staff of the system.
+pub(crate) struct StaffGeometry {
+    /// y of the top line.
+    pub(crate) top: f64,
+    pub(crate) space: f64,
+    pub(crate) clef: Clef,
+}
+
+impl StaffGeometry {
+    pub(crate) fn line_y(&self, line_from_top: i32) -> f64 {
+        self.top + line_from_top as f64 * self.space
+    }
+
+    pub(crate) fn bottom(&self) -> f64 {
+        self.line_y(4)
+    }
+
+    pub(crate) fn middle(&self) -> f64 {
+        self.line_y(2)
+    }
+
+    /// y of a pitch: half a space per diatonic step from the bottom line's
+    /// reference pitch (treble bottom line = E4, bass = G2 — see
+    /// Verovio `src/clef.cpp` line positions).
+    pub(crate) fn note_y(&self, pitch: Pitch) -> f64 {
+        let bottom_ref = match self.clef {
+            Clef::Treble => Pitch { step: 2, alter: 0, octave: 4 }, // E4
+            Clef::Bass => Pitch { step: 4, alter: 0, octave: 2 },   // G2
+        };
+        let steps = pitch.diatonic_index() - bottom_ref.diatonic_index();
+        self.bottom() - steps as f64 * self.space * 0.5
+    }
+}
+
+/// Per-key accidental columns: (letter step 0=C…6=B, staff line position)
+/// for sharps and flats in signature order, per clef. Values are
+/// "half-space steps below the top line" (Verovio `src/keysig.cpp`).
+pub(crate) fn signature_positions(clef: Clef, sharp: bool) -> [(u8, i32); 7] {
+    match (clef, sharp) {
+        // F# C# G# D# A# E# B#
+        (Clef::Treble, true) => [(3, 0), (0, 3), (4, -1), (1, 2), (5, 5), (2, 1), (6, 4)],
+        (Clef::Bass, true) => [(3, 2), (0, 5), (4, 1), (1, 4), (5, 7), (2, 3), (6, 6)],
+        // Bb Eb Ab Db Gb Cb Fb
+        (Clef::Treble, false) => [(6, 4), (2, 1), (5, 5), (1, 2), (4, 6), (0, 3), (3, 7)],
+        (Clef::Bass, false) => [(6, 6), (2, 3), (5, 7), (1, 4), (4, 8), (0, 5), (3, 9)],
+    }
+}
+
+/// Key-signature alteration for a step letter (sharp order F C G D A E B).
+pub fn key_alteration(step: u8, fifths: i32) -> i32 {
+    const SHARP_ORDER: [u8; 7] = [3, 0, 4, 1, 5, 2, 6];
+    const FLAT_ORDER: [u8; 7] = [6, 2, 5, 1, 4, 0, 3];
+    if fifths > 0 && SHARP_ORDER[..fifths.min(7) as usize].contains(&step) {
+        return 1;
+    }
+    if fifths < 0 && FLAT_ORDER[..(-fifths).min(7) as usize].contains(&step) {
+        return -1;
+    }
+    0
+}
+
+pub fn layout_score(score: &Score, options: &LayoutOptions) -> Layout {
+    engraver::Engraver::new(score, options).run()
+}

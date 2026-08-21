@@ -20,8 +20,9 @@ Layout:
 When porting a layout rule (stem direction, accidental spacing, tie shape),
 read the corresponding C++ first (`src/layer*.cpp`, `src/note.cpp`,
 `src/beam.cpp`, …) and cite the source file in a comment. Where the v0
-subset simplifies (e.g. linear spacing instead of Verovio's non-linear
-spacing algorithm), say so explicitly at the simplification site.
+subset simplifies (e.g. per-column ink extents instead of Verovio's full
+bounding-box `AdjustXPos` pass), say so explicitly at the simplification
+site.
 
 ## The v0 subset (current)
 
@@ -35,7 +36,14 @@ G/F clefs, key/time signatures, noteheads with stems (direction by staff
 middle-line rule), eighth-note flags and simple pair beaming, augmentation
 dots, accidentals (sharp/flat/natural with key-signature awareness),
 ledger lines, ties as bezier slurs, quarter/half/whole/eighth rests,
-end barline.
+end barline. Horizontal spacing is Verovio's power law
+(`Alignment::HorizontalSpaceForDuration`, options `spacing_linear` /
+`spacing_non_linear`) with a per-column minimum so ink never overlaps;
+there is no page-width justification yet (positions are absolute).
+Systems are cast off either greedily against `system_width`
+(`Breaks::Auto`) or exactly at encoded `<print new-system="yes"/>` breaks
+(`Breaks::Encoded`, Verovio's `CastOffEncodingDoc`); `Layout::systems`
+reports each system's measure range, edges and barline x positions.
 
 API (mirrors the C++ `Toolkit` shape):
 
@@ -49,5 +57,6 @@ API (mirrors the C++ `Toolkit` shape):
 ## Roadmap beyond v0
 
 Beaming beyond pairs → multiple voices per staff → slurs/articulations →
-tuplets → lyrics → MEI input → Verovio's non-linear spacing. Each step
-ports the corresponding C++ behavior; nothing lands half-supported.
+tuplets → lyrics → MEI input → horizontal justification to the system
+width. Each step ports the corresponding C++ behavior; nothing lands
+half-supported.

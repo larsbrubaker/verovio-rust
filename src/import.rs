@@ -208,7 +208,16 @@ pub fn parse_music_xml(data: &[u8]) -> Result<Score, ImportError> {
             return Err(ImportError::Unsupported("forward skips (partial voices)".into()));
         }
 
-        let mut out = Measure::default();
+        let mut out = Measure {
+            // `<print new-system="yes"/>` — Verovio's importer emits an
+            // `<sb/>` before the measure (`src/iomusxml.cpp`
+            // `ReadMusicXmlPrint`); the `<print>` element may be empty or
+            // carry layout children, either way only the attribute counts.
+            system_break_before: measure
+                .elements("print")
+                .any(|print| print.attribute("new-system") == Some("yes")),
+            ..Measure::default()
+        };
         // <chord/> members attach to the immediately preceding note in
         // document order, even when their <staff> differs (cross-staff
         // chords). v0: such members engrave on the anchor's staff.

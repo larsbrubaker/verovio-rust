@@ -22,7 +22,8 @@ use agg_gui::text::Font;
 
 pub use import::ImportError;
 pub use layout::{
-    ElementKind, LaidOutElement, Layout, LayoutOptions, Primitive, TimemapEntry,
+    Breaks, ElementKind, LaidOutElement, Layout, LayoutOptions, Primitive, SystemInfo,
+    TimemapEntry,
 };
 pub use render::{render as render_layout, RenderOptions};
 pub use score::Score;
