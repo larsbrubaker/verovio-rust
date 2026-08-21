@@ -99,9 +99,12 @@ impl Engraver<'_> {
 
         let mut segments = Vec::with_capacity(onsets.len() + 1);
         // `CalcAlignmentXPosFunctor::VisitMeasure`: the first alignment sits
-        // one unit after the left barline; the accidental pass then pushes
-        // it right of the barline's ink. Justification may squeeze the gap
-        // to half a unit plus the accidental, never further.
+        // after the left barline, and the accidental pass then pushes it
+        // right of the barline's ink. Here the base is 1.0·sp (two MEI
+        // units — a unit is half a staff space), kept at that value to
+        // preserve the pre-existing first-column position; justification
+        // may squeeze the gap to 0.5·sp (one unit) plus the accidental,
+        // never further.
         let first_left = extents.first().map_or(0.0, |e| e.left);
         segments.push(Segment {
             base: 1.0 * self.sp + first_left,

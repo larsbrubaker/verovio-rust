@@ -219,12 +219,15 @@ pub fn parse_music_xml(data: &[u8]) -> Result<Score, ImportError> {
 
         let mut out = Measure {
             // `<print new-system="yes"/>` — Verovio's importer emits an
-            // `<sb/>` before the measure (`src/iomusxml.cpp`
-            // `ReadMusicXmlPrint`); the `<print>` element may be empty or
-            // carry layout children, either way only the attribute counts.
-            system_break_before: measure
-                .elements("print")
-                .any(|print| print.attribute("new-system") == Some("yes")),
+            // `<sb/>` before the measure, and `<print new-page="yes"/>` a
+            // `<pb/>` (`src/iomusxml.cpp` `ReadMusicXmlPrint`); cast-off
+            // starts a new system on either (`src/castofffunctor.cpp`
+            // `CastOffEncodingFunctor`). The `<print>` element may be empty
+            // or carry layout children, either way only the attribute counts.
+            system_break_before: measure.elements("print").any(|print| {
+                print.attribute("new-system") == Some("yes")
+                    || print.attribute("new-page") == Some("yes")
+            }),
             ..Measure::default()
         };
         // <chord/> members attach to the immediately preceding note in

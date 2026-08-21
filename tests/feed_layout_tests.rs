@@ -93,6 +93,31 @@ fn importer_reads_print_new_system() {
 }
 
 #[test]
+fn importer_reads_print_new_page_as_system_break() {
+    // Verovio emits `<pb/>` for `new-page="yes"` and cast-off starts a new
+    // system on it just like `<sb/>`.
+    let source = score_with_breaks(4, &[3], false).replace("new-system", "new-page");
+    let mut toolkit = Toolkit::new();
+    toolkit.load_music_xml(&source).unwrap();
+    let flags: Vec<bool> = toolkit
+        .score()
+        .unwrap()
+        .measures
+        .iter()
+        .map(|m| m.system_break_before)
+        .collect();
+    assert_eq!(flags, [false, false, true, false]);
+
+    let layout = toolkit.layout(&LayoutOptions {
+        system_width: Some(10_000.0),
+        breaks: Breaks::Encoded,
+        ..LayoutOptions::default()
+    });
+    assert_eq!(layout.systems.len(), 2, "page break before measure 3");
+    assert_eq!(layout.systems[1].measures, 2..4);
+}
+
+#[test]
 fn encoded_breaks_are_honored_and_auto_ignores_them() {
     let mut toolkit = Toolkit::new();
     toolkit
