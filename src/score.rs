@@ -118,8 +118,11 @@ pub enum Clef {
 /// The validated score the layout pass consumes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Score {
-    /// 1 = single treble staff, 2 = grand staff.
+    /// 1 = single staff (treble or bass, see `clef`), 2 = grand staff.
     pub staves: usize,
+    /// Clef of the top (or only) staff. A grand staff's lower staff is
+    /// always bass; a single staff is whatever the part's `<clef>` says.
+    pub clef: Clef,
     /// Key signature (−7 … +7).
     pub fifths: i32,
     /// Quarter-note beats per measure (`beat-type` is always 4 in the subset).

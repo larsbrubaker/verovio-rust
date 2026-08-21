@@ -444,3 +444,84 @@ fn no_system_width_keeps_one_system() {
         .count();
     assert_eq!(clefs, 1, "single system, single clef");
 }
+
+/// A single-staff part in bass clef imports as one bass staff: the F clef
+/// engraves, and every pitch sits where the grand staff's lower staff
+/// would put it.
+#[test]
+fn single_staff_bass_clef_loads_and_engraves() {
+    let xml = r#"<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"/></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>2</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>2</duration><type>quarter</type></note>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><type>quarter</type></note>
+      <note><pitch><step>F</step><alter>1</alter><octave>3</octave></pitch><duration>2</duration><type>quarter</type><accidental>sharp</accidental></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>"#;
+    let mut toolkit = Toolkit::new();
+    toolkit.load_music_xml(xml).expect("single-staff bass clef loads");
+    let score = toolkit.score().unwrap();
+    assert_eq!(score.staves, 1);
+    assert_eq!(score.clef, verovio_rust::score::Clef::Bass);
+
+    assert_eq!(toolkit.note_midi("note-0"), Some(48)); // C3
+    assert_eq!(toolkit.note_midi("note-1"), Some(50)); // D3
+    assert_eq!(toolkit.note_midi("note-2"), Some(54)); // F#3
+    assert_eq!(toolkit.note_midi("note-3"), Some(62)); // D4
+
+    let layout = toolkit.layout(&LayoutOptions::default());
+    let ids: Vec<String> = layout
+        .timemap
+        .iter()
+        .flat_map(|m| m.note_ids.clone())
+        .collect();
+    assert_eq!(ids, ["note-0", "note-1", "note-2", "note-3"]);
+    assert_eq!(layout.bounds_by_id.len(), 4);
+
+    // Exactly one clef, and it is the F clef on the second line from the
+    // top (Verovio `src/clef.cpp`: F clef line 4 = fourth line from the
+    // bottom).
+    let clefs: Vec<_> = layout
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::Clef)
+        .collect();
+    assert_eq!(clefs.len(), 1);
+    let verovio_rust::Primitive::Glyph { ch, y, .. } = clefs[0].primitive else {
+        panic!("clef is a glyph");
+    };
+    assert_eq!(ch, verovio_rust::smufl::F_CLEF);
+    let staff_top = layout.systems[0].staff_top;
+    assert_eq!(y, staff_top + 10.0, "F clef sits on the second line from the top");
+    // Bass-clef pitch mapping: D3 is the middle line, so its notehead
+    // baseline sits on staff_top + 2 spaces; C3 a half space lower; D4 in
+    // the space above middle C's ledger line.
+    let middle_line = staff_top + 20.0;
+    let head_y = |id: &str| {
+        let b = layout.bounds_by_id[id];
+        b.1 + b.3 * 0.5 // glyph bounds are centered on the baseline point
+    };
+    assert!((head_y("note-1") - middle_line).abs() < 1e-9, "D3 on the middle line");
+    assert!((head_y("note-0") - (middle_line + 5.0)).abs() < 1e-9, "C3 below it");
+    assert!((head_y("note-3") - (staff_top - 15.0)).abs() < 1e-9, "D4 above the first ledger line");
+    assert!(
+        layout.elements.iter().any(|e| e.kind == ElementKind::LedgerLine),
+        "D4 gets middle C's ledger line"
+    );
+    let bounds_with_accidental = layout
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::Accidental)
+        .count();
+    assert_eq!(bounds_with_accidental, 1, "the F# prints its sharp");
+}

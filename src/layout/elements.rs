@@ -8,13 +8,21 @@ use crate::score::{Duration, Event, Measure, Note};
 use crate::smufl;
 
 use super::engraver::Engraver;
+use super::spacing::MeasureSpacing;
 use super::{key_alteration, ElementKind, Primitive};
 
 impl Engraver<'_> {
     /// Engrave one measure: merge both voices' onsets into shared columns
-    /// (chords across staves align), then place each voice's events.
-    pub(super) fn draw_measure(&mut self, measure: &Measure, x_start: f64) -> f64 {
-        let (column_x, right) = self.measure_columns(measure, x_start);
+    /// (chords across staves align, `spacing` is the measure's model at
+    /// justification `scale`), then place each voice's events.
+    pub(super) fn draw_measure(
+        &mut self,
+        measure: &Measure,
+        spacing: &MeasureSpacing,
+        x_start: f64,
+        scale: f64,
+    ) -> f64 {
+        let (column_x, right) = spacing.columns(x_start, scale);
         for (staff_index, voice) in measure.voices.iter().enumerate() {
             if staff_index >= self.staves.len() {
                 continue;

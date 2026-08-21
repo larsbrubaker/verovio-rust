@@ -10,10 +10,12 @@
 //!
 //! Module layout: this file holds the public types and options;
 //! [`engraver`] runs systems (cast-off, staff furniture), [`spacing`] places
-//! the onset columns of a measure, [`elements`] engraves notes/rests/ties.
+//! the onset columns of a measure, [`justify`] stretches them to the
+//! system width, [`elements`] engraves notes/rests/ties.
 
 mod elements;
 mod engraver;
+mod justify;
 mod spacing;
 
 use std::collections::HashMap;
@@ -97,12 +99,27 @@ pub struct LayoutOptions {
     pub staff_space: f64,
     /// Left/right/top margins around the system, px.
     pub margin: f64,
-    /// Wrap measures into a new system (row) when the next measure would
-    /// cross this width — Verovio's page-width line breaking
-    /// (`src/castofffunctor.cpp` `CastOffSystemsFunctor`) reduced to the
-    /// greedy measure fill. `None` engraves one endless system. Only
-    /// consulted with [`Breaks::Auto`].
+    /// The full system width, margins included (Verovio's page content
+    /// width plus the system margins). With [`Breaks::Auto`] measures wrap
+    /// into a new system (row) when the next one would cross it —
+    /// Verovio's page-width line breaking (`src/castofffunctor.cpp`
+    /// `CastOffSystemsFunctor`) reduced to the greedy measure fill. With
+    /// either breaks mode every system is then **justified** to it
+    /// (Verovio `JustifyX`, `src/justifyfunctor.cpp`): the onset columns
+    /// stretch or compress so the system's right edge
+    /// ([`SystemInfo::right`]) lands on `width - margin` and
+    /// [`Layout::width`] equals `width` — except the last system, see
+    /// [`Self::min_last_justification`], and except that ink is never
+    /// compressed below its minimum spacing (then the system overflows).
+    /// `None` engraves one endless, unjustified system.
     pub system_width: Option<f64>,
+    /// Verovio `--min-last-justification` (default 0.8): the last system is
+    /// only justified when its unjustified width is at least this fraction
+    /// of the justified one, i.e. when it would stretch by at most
+    /// `1 / min_last_justification` (1.25). `0.0` disables the rule and
+    /// justifies every system including the last
+    /// (`JustifyXFunctor::VisitSystem`). Compression always applies.
+    pub min_last_justification: f64,
     /// System-break policy (Verovio `--breaks`).
     pub breaks: Breaks,
     /// Verovio `--spacing-linear` (default 0.25): the linear factor of the
@@ -119,6 +136,7 @@ impl Default for LayoutOptions {
             staff_space: 10.0,
             margin: 24.0,
             system_width: None,
+            min_last_justification: 0.8,
             breaks: Breaks::Auto,
             // Verovio `src/options.cpp`: m_spacingLinear.Init(0.25, …),
             // m_spacingNonLinear.Init(0.6, …).
@@ -140,7 +158,8 @@ pub struct SystemInfo {
     /// x of the staff lines' left edge (the opening barline).
     pub left: f64,
     /// x of the staff lines' right edge (just past the last measure's
-    /// barline, which is `barline_x.last()`).
+    /// barline, which is `barline_x.last()`). A justified system's right
+    /// edge is `system_width - margin`.
     pub right: f64,
     /// y of the top staff's top line.
     pub staff_top: f64,

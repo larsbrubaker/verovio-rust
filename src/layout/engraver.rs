@@ -1,13 +1,23 @@
 //! The system-level engraver: walks the measures, casts them off into
-//! systems (greedy width or encoded breaks), and draws the staff furniture
-//! (staff lines, brace, clefs, signatures, barlines). Measure content is in
-//! `spacing.rs` (onset columns) and `elements.rs` (notes, rests, ties).
+//! systems (greedy width or encoded breaks), justifies each system to the
+//! system width, and draws the staff furniture (staff lines, brace, clefs,
+//! signatures, barlines). Measure content is in `spacing.rs` (onset
+//! columns), `justify.rs` (the justification scale) and `elements.rs`
+//! (notes, rests, ties).
+//!
+//! Each system goes through Verovio's three horizontal phases in order:
+//! cast-off on unjustified widths (`CastOffSystemsFunctor` /
+//! `CastOffEncodingFunctor`), the justification ratio
+//! (`JustifyXFunctor::VisitSystem`), then the measures are drawn with their
+//! columns scaled (`JustifyXFunctor::VisitAlignment`).
 
 use std::ops::Range;
 
 use crate::score::{Clef, Score};
 use crate::smufl;
 
+use super::justify::{justification_scale, last_system_is_justified};
+use super::spacing::{MeasureSpacing, Segment};
 use super::{
     signature_positions, Breaks, ElementKind, LaidOutElement, Layout, LayoutOptions, Primitive,
     StaffGeometry, SystemInfo,
@@ -20,15 +30,15 @@ pub(super) struct Engraver<'a> {
     pub(super) staves: Vec<StaffGeometry>,
     pub(super) out: Layout,
     pub(super) glyph_size: f64,
-    /// Wrap threshold (see [`LayoutOptions::system_width`]).
+    /// Wrap threshold and justification width (see
+    /// [`LayoutOptions::system_width`]).
     system_width: Option<f64>,
+    min_last_justification: f64,
     breaks: Breaks,
     pub(super) spacing_linear: f64,
     pub(super) spacing_non_linear: f64,
     /// Staff-line left edge of the system being filled.
     system_left: f64,
-    /// Measures placed in the system being filled.
-    measures_in_system: usize,
     /// Score index of the first measure on the system being filled.
     system_first_measure: usize,
     /// Barline x positions of the system being filled (per measure; the
@@ -45,7 +55,7 @@ impl<'a> Engraver<'a> {
         let mut staves = vec![StaffGeometry {
             top,
             space: sp,
-            clef: Clef::Treble,
+            clef: score.clef,
         }];
         if score.staves == 2 {
             // v0: fixed staff distance of 9 spaces between staff bottoms/tops.
@@ -64,11 +74,11 @@ impl<'a> Engraver<'a> {
             // SMuFL convention: 1 em = 4 staff spaces.
             glyph_size: 4.0 * sp,
             system_width: options.system_width,
+            min_last_justification: options.min_last_justification,
             breaks: options.breaks,
             spacing_linear: options.spacing_linear,
             spacing_non_linear: options.spacing_non_linear,
             system_left: margin,
-            measures_in_system: 0,
             system_first_measure: 0,
             system_barlines: Vec::new(),
         }
@@ -136,60 +146,149 @@ impl<'a> Engraver<'a> {
     }
 
     pub(super) fn run(mut self) -> Layout {
-        let measures = self.score.measures.clone();
-        let barline_advance = 0.4 * self.sp;
+        let measures = &self.score.measures;
+        let barline_advance = self.barline_advance();
 
-        let mut x = self.begin_system(true);
-        let mut widest = x;
-        for (index, measure) in measures.iter().enumerate() {
+        let mut index = 0;
+        let mut first = true;
+        let mut widest = 0.0f64;
+        loop {
             // Cast-off happens BEFORE a measure (never mid-measure — ties and
-            // beams stay intact), and never before the first measure of a
-            // system: a break flag on the very first measure would otherwise
-            // open an empty system (`CastOffEncodingFunctor::VisitSb`).
-            let break_before = self.measures_in_system > 0
+            // beams stay intact), on unjustified widths.
+            let (end, spacings) = self.cast_off_system(index, first);
+            let justified = self.system_scale(first, &spacings, end == measures.len());
+            let scale = justified.map_or(1.0, |(scale, _)| scale);
+
+            if !first {
+                self.next_system_row();
+            }
+            let mut x = self.begin_system(first);
+            self.system_first_measure = index;
+            for (i, (measure, spacing)) in measures[index..end].iter().zip(&spacings).enumerate() {
+                x = self.draw_measure(measure, spacing, x, scale);
+                if i + 1 == spacings.len() {
+                    // A justified system lands on its target by
+                    // construction; absorb the floating-point drift of the
+                    // summed segments so the last barline, the system's
+                    // right edge and the layout width are exact.
+                    if let Some((_, target)) = justified {
+                        let drift = target - barline_advance - x;
+                        if drift.abs() < 1e-6 {
+                            x += drift;
+                        }
+                    }
+                }
+                // Measure barline across the system.
+                let top = self.staves[0].top;
+                let bottom = self.staves.last().unwrap().bottom();
+                let thickness = (self.sp * 0.12).max(1.0);
+                self.push(
+                    ElementKind::Barline,
+                    None,
+                    Primitive::Line { x1: x, y1: top, x2: x, y2: bottom, thickness },
+                    (x - thickness / 2.0, top, thickness, bottom - top),
+                );
+                self.system_barlines.push(x);
+                x += barline_advance;
+            }
+            self.end_system(x, end);
+            widest = widest.max(x);
+
+            index = end;
+            first = false;
+            if index >= measures.len() {
+                break;
+            }
+        }
+        self.finish(widest)
+    }
+
+    /// Staff-line gap after a measure's barline before the next measure.
+    fn barline_advance(&self) -> f64 {
+        0.4 * self.sp
+    }
+
+    /// Decide which measures from `start` fill the next system, without
+    /// drawing anything: returns the score index one past the system's last
+    /// measure and the measures' spacing models. Never breaks before the
+    /// first measure of a system: a break flag on the very first measure
+    /// would otherwise open an empty system
+    /// (`CastOffEncodingFunctor::VisitSb`).
+    fn cast_off_system(&self, start: usize, first: bool) -> (usize, Vec<MeasureSpacing>) {
+        let barline_advance = self.barline_advance();
+        let mut x = self.system_start_x(first);
+        let mut end = start;
+        let mut spacings = Vec::new();
+        for (index, measure) in self.score.measures.iter().enumerate().skip(start) {
+            let spacing = self.measure_spacing(measure);
+            let break_before = end > start
                 && match self.breaks {
                     // Verovio `CastOffEncodingDoc`: `<sb/>` decides, width
                     // is ignored.
                     Breaks::Encoded => measure.system_break_before,
                     // Greedy width fill (`CastOffDoc`).
                     Breaks::Auto => self.system_width.is_some_and(|max_width| {
-                        let projected =
-                            x + self.measure_width(measure) + barline_advance + self.margin;
+                        let projected = x + spacing.width() + barline_advance + self.margin;
                         projected > max_width
                     }),
                 };
             if break_before {
-                self.end_system(x, index);
-                widest = widest.max(x);
-                self.next_system_row();
-                x = self.begin_system(false);
-                self.system_first_measure = index;
+                break;
             }
-            x = self.draw_measure(measure, x);
-            // Measure barline across the system.
-            let top = self.staves[0].top;
-            let bottom = self.staves.last().unwrap().bottom();
-            let thickness = (self.sp * 0.12).max(1.0);
-            self.push(
-                ElementKind::Barline,
-                None,
-                Primitive::Line { x1: x, y1: top, x2: x, y2: bottom, thickness },
-                (x - thickness / 2.0, top, thickness, bottom - top),
-            );
-            self.system_barlines.push(x);
-            x += barline_advance;
-            self.measures_in_system += 1;
+            x += spacing.width() + barline_advance;
+            spacings.push(spacing);
+            end = index + 1;
         }
-        self.end_system(x, measures.len());
-        widest = widest.max(x);
-        self.finish(widest)
+        (end, spacings)
+    }
+
+    /// The justification scale of a system and the right edge it targets
+    /// (`JustifyXFunctor::VisitSystem`, see `justify.rs`); `None` without a
+    /// system width, or for a last system that the `minLastJustification`
+    /// rule leaves ragged.
+    fn system_scale(
+        &self,
+        first: bool,
+        spacings: &[MeasureSpacing],
+        is_last: bool,
+    ) -> Option<(f64, f64)> {
+        let width = self.system_width?;
+        let segments: Vec<Segment> = spacings
+            .iter()
+            .flat_map(|s| s.segments.iter().copied())
+            .collect();
+        // Non-justifiable: the left margin and opening furniture (Verovio's
+        // scoreDef), plus each measure's barline gap; the right margin is
+        // taken off the target instead.
+        let non_justifiable =
+            self.system_start_x(first) + spacings.len() as f64 * self.barline_advance();
+        let target = width - self.margin;
+        let scale = justification_scale(&segments, non_justifiable, target);
+        if is_last && !last_system_is_justified(scale, self.min_last_justification) {
+            return None;
+        }
+        Some((scale, target))
+    }
+
+    /// Where the first measure of a system starts (the x `begin_system`
+    /// returns), computed without drawing.
+    fn system_start_x(&self, first: bool) -> f64 {
+        let mut x = self.margin;
+        if self.score.staves == 2 {
+            x += self.brace_advance();
+        }
+        x += self.clef_advance();
+        x += self.key_signature_width();
+        if first {
+            x += self.time_signature_advance();
+        }
+        x + self.sp // breathing room before the first note
     }
 
     /// Open a system at the left margin: brace, clefs, key signature — and
     /// the time signature on the first system only (engraving convention).
-    /// Returns the x where the first measure starts.
+    /// Returns the x where the first measure starts (`system_start_x`).
     fn begin_system(&mut self, first: bool) -> f64 {
-        self.measures_in_system = 0;
         self.system_barlines.clear();
         let mut x = self.margin;
         if self.score.staves == 2 {
@@ -286,6 +385,10 @@ impl<'a> Engraver<'a> {
             Primitive::Glyph { ch: smufl::BRACE, x, y: bottom, size },
             (x, top, 1.0 * self.sp, bottom - top),
         );
+        self.brace_advance()
+    }
+
+    fn brace_advance(&self) -> f64 {
         1.6 * self.sp
     }
 
@@ -298,7 +401,27 @@ impl<'a> Engraver<'a> {
             let y = self.staves[i].line_y(line);
             self.glyph(ElementKind::Clef, None, ch, x + 0.3 * self.sp, y);
         }
+        self.clef_advance()
+    }
+
+    fn clef_advance(&self) -> f64 {
         3.4 * self.sp
+    }
+
+    /// Width the key signature advances (zero for C major / A minor):
+    /// one glyph step per accidental plus a gap.
+    fn key_signature_width(&self) -> f64 {
+        let fifths = self.score.fifths;
+        if fifths == 0 {
+            return 0.0;
+        }
+        let ch = if fifths > 0 {
+            smufl::ACCIDENTAL_SHARP
+        } else {
+            smufl::ACCIDENTAL_FLAT
+        };
+        let step_width = self.glyph_width(ch) + 0.1 * self.sp;
+        fifths.unsigned_abs() as f64 * step_width + 0.6 * self.sp
     }
 
     fn draw_key_signature(&mut self, x: f64) -> f64 {
@@ -327,7 +450,7 @@ impl<'a> Engraver<'a> {
                 );
             }
         }
-        count as f64 * step_width + 0.6 * self.sp
+        self.key_signature_width()
     }
 
     fn draw_time_signature(&mut self, x: f64) -> f64 {
@@ -348,6 +471,10 @@ impl<'a> Engraver<'a> {
                 );
             }
         }
+        self.time_signature_advance()
+    }
+
+    fn time_signature_advance(&self) -> f64 {
         2.4 * self.sp
     }
 }

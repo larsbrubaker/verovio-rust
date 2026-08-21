@@ -3,7 +3,8 @@
 //! duration law from `Alignment::HorizontalSpaceForDuration`
 //! (`src/horizontalaligner.cpp`) and the bounding-box minimum-distance pass
 //! of `AdjustXPosFunctor` (`src/adjustxposfunctor.cpp`) reduced to the
-//! subset's per-column extents.
+//! subset's per-column extents. The columns are kept as elastic segments
+//! so `justify.rs` can stretch/compress them (Verovio `JustifyX`).
 
 use std::collections::HashMap;
 
@@ -73,17 +74,16 @@ impl Engraver<'_> {
         extent
     }
 
-    /// Column x per onset for one measure. Each column advances from the
-    /// previous one by the duration law for the elapsed time, never less
-    /// than the ink needs: the previous column's right extent, Verovio's
-    /// one-unit note left margin (`m_leftMarginNote`, `src/options.cpp`),
-    /// and this column's accidental. Returns the columns and the measure's
-    /// right edge.
-    pub(super) fn measure_columns(
-        &self,
-        measure: &Measure,
-        x_start: f64,
-    ) -> (HashMap<i32, f64>, f64) {
+    /// The spacing model of one measure: its onset columns as a chain of
+    /// elastic segments (leading gap, one per column-to-column advance, and
+    /// the trailing gap to the right barline). Each segment has the advance
+    /// it takes unjustified (`base`, the duration law never less than the
+    /// ink) and the ink floor it can never be compressed below. Columns
+    /// advance from the previous one by the duration law for the elapsed
+    /// time, never less than the ink needs: the previous column's right
+    /// extent, Verovio's one-unit note left margin (`m_leftMarginNote`,
+    /// `src/options.cpp`), and this column's accidental.
+    pub(super) fn measure_spacing(&self, measure: &Measure) -> MeasureSpacing {
         let mut onsets: Vec<i32> = measure
             .voices
             .iter()
@@ -97,19 +97,24 @@ impl Engraver<'_> {
             .collect();
         let left_margin = 0.5 * self.sp; // one MEI unit
 
-        let mut column_x: HashMap<i32, f64> = HashMap::new();
+        let mut segments = Vec::with_capacity(onsets.len() + 1);
         // `CalcAlignmentXPosFunctor::VisitMeasure`: the first alignment sits
         // one unit after the left barline; the accidental pass then pushes
-        // it right of the barline's ink.
-        let mut x = x_start + 1.0 * self.sp + extents.first().map_or(0.0, |e| e.left);
-        for (i, onset) in onsets.iter().enumerate() {
-            if i > 0 {
-                let delta_units = onset - onsets[i - 1];
-                let by_duration = self.duration_space(delta_units);
-                let by_ink = extents[i - 1].right + left_margin + extents[i].left;
-                x += by_duration.max(by_ink);
-            }
-            column_x.insert(*onset, x);
+        // it right of the barline's ink. Justification may squeeze the gap
+        // to half a unit plus the accidental, never further.
+        let first_left = extents.first().map_or(0.0, |e| e.left);
+        segments.push(Segment {
+            base: 1.0 * self.sp + first_left,
+            floor: 0.5 * self.sp + first_left,
+        });
+        for i in 1..onsets.len() {
+            let delta_units = onsets[i] - onsets[i - 1];
+            let by_duration = self.duration_space(delta_units);
+            let by_ink = extents[i - 1].right + left_margin + extents[i].left;
+            segments.push(Segment {
+                base: by_duration.max(by_ink),
+                floor: by_ink,
+            });
         }
         // Measure right edge: the right barline alignment sits at the end of
         // the last event's duration, never inside its ink.
@@ -122,14 +127,61 @@ impl Engraver<'_> {
             .map(|e| e.duration.total_units())
             .max()
             .unwrap_or(2);
-        let last_x = column_x.get(&last_onset).copied().unwrap_or(x_start);
         let last_right = extents.last().map_or(0.0, |e| e.right);
-        let right = last_x + self.duration_space(longest_last).max(last_right + left_margin);
-        (column_x, right)
+        let trailing_floor = last_right + left_margin;
+        segments.push(Segment {
+            base: self.duration_space(longest_last).max(trailing_floor),
+            floor: trailing_floor,
+        });
+        MeasureSpacing { onsets, segments }
+    }
+}
+
+/// One elastic stretch of a measure — see [`Engraver::measure_spacing`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Segment {
+    /// Unjustified advance (always `>= floor`).
+    pub(super) base: f64,
+    /// Ink minimum the advance never drops below under compression.
+    pub(super) floor: f64,
+}
+
+impl Segment {
+    /// The advance at a justification `scale` — Verovio's `JustifyX`
+    /// scales every alignment's offset from the left barline by the
+    /// ratio; this port additionally refuses to compress below the ink
+    /// minimum (`AdjustXPos` bounding-box distance).
+    pub(super) fn advance(self, scale: f64) -> f64 {
+        (self.base * scale).max(self.floor)
+    }
+}
+
+/// The onset columns of one measure as elastic segments.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct MeasureSpacing {
+    /// Distinct onsets, ascending.
+    pub(super) onsets: Vec<i32>,
+    /// `onsets.len() + 1` segments: leading gap, inter-column advances,
+    /// trailing gap to the right barline.
+    pub(super) segments: Vec<Segment>,
+}
+
+impl MeasureSpacing {
+    /// Unjustified width from the measure's start to its right barline.
+    pub(super) fn width(&self) -> f64 {
+        self.segments.iter().map(|s| s.base).sum()
     }
 
-    /// A measure's width, for cast-off decisions before drawing it.
-    pub(super) fn measure_width(&self, measure: &Measure) -> f64 {
-        self.measure_columns(measure, 0.0).1
+    /// Column x per onset and the right-barline x, from `x_start` at a
+    /// justification `scale`.
+    pub(super) fn columns(&self, x_start: f64, scale: f64) -> (HashMap<i32, f64>, f64) {
+        let mut column_x: HashMap<i32, f64> = HashMap::with_capacity(self.onsets.len());
+        let mut x = x_start;
+        for (onset, segment) in self.onsets.iter().zip(&self.segments) {
+            x += segment.advance(scale);
+            column_x.insert(*onset, x);
+        }
+        x += self.segments.last().map_or(0.0, |s| s.advance(scale));
+        (column_x, x)
     }
 }

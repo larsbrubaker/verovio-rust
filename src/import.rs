@@ -10,7 +10,7 @@
 use quick_xml::events::Event as XmlEvent;
 use quick_xml::Reader;
 
-use crate::score::{Duration, Event, Measure, Note, Pitch, Score};
+use crate::score::{Clef, Duration, Event, Measure, Note, Pitch, Score};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
@@ -156,6 +156,7 @@ pub fn parse_music_xml(data: &[u8]) -> Result<Score, ImportError> {
     let mut fifths = 0;
     let mut beats_per_measure = 4;
     let mut staves = 1usize;
+    let mut clef = Clef::Treble;
     let mut score_measures: Vec<Measure> = Vec::new();
     // Cumulative onset per voice, in eighth units.
     let mut voice_units = [0i32; 2];
@@ -192,11 +193,19 @@ pub fn parse_music_xml(data: &[u8]) -> Result<Score, ImportError> {
                 }
                 beats_per_measure = time.int("beats").unwrap_or(4);
             }
-            for clef in attributes.elements("clef") {
-                let sign = clef.first("sign").map(|s| s.string_value());
-                let sign = sign.as_deref().map(str::trim);
-                if !(sign == Some("G") || (sign == Some("F") && staves == 2)) {
-                    return Err(ImportError::Unsupported("clefs other than treble/bass".into()));
+            for clef_element in attributes.elements("clef") {
+                let sign = clef_element.first("sign").map(|s| s.string_value());
+                // A grand staff is treble over bass; a single staff takes
+                // the part's clef (`<clef><sign>F</sign>` = bass).
+                match sign.as_deref().map(str::trim) {
+                    Some("G") => {}
+                    Some("F") if staves == 2 => {}
+                    Some("F") => clef = Clef::Bass,
+                    _ => {
+                        return Err(ImportError::Unsupported(
+                            "clefs other than treble/bass".into(),
+                        ))
+                    }
                 }
             }
         }
@@ -241,6 +250,7 @@ pub fn parse_music_xml(data: &[u8]) -> Result<Score, ImportError> {
 
     Ok(Score {
         staves,
+        clef,
         fifths,
         beats_per_measure,
         measures: score_measures,

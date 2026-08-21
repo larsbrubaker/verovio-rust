@@ -26,10 +26,11 @@ site.
 
 ## The v0 subset (current)
 
-Input: MusicXML `score-partwise`, single part, 1–2 staves (grand staff),
-one voice per staff, treble/bass clefs, key signatures −7…+7, `beat-type` 4
-meters, durations eighth…whole incl. dotted, chords, tie start/stop,
-rests, full measures. This matches the KeyInSight exercise subset.
+Input: MusicXML `score-partwise`, single part, 1–2 staves (a single
+treble or bass staff, or a grand staff), one voice per staff, treble/bass
+clefs, key signatures −7…+7, `beat-type` 4 meters, durations
+eighth…whole incl. dotted, chords, tie start/stop, rests, full measures.
+This matches the KeyInSight exercise subset.
 
 Engraving: five-line staves, brace + connected barlines for grand staff,
 G/F clefs, key/time signatures, noteheads with stems (direction by staff
@@ -39,10 +40,14 @@ ledger lines, ties as bezier slurs, quarter/half/whole/eighth rests,
 end barline. Horizontal spacing is Verovio's power law
 (`Alignment::HorizontalSpaceForDuration`, options `spacing_linear` /
 `spacing_non_linear`) with a per-column minimum so ink never overlaps;
-there is no page-width justification yet (positions are absolute).
 Systems are cast off either greedily against `system_width`
 (`Breaks::Auto`) or exactly at encoded `<print new-system="yes"/>` breaks
-(`Breaks::Encoded`, Verovio's `CastOffEncodingDoc`); `Layout::systems`
+(`Breaks::Encoded`, Verovio's `CastOffEncodingDoc`), then each system is
+justified to `system_width` (`JustifyXFunctor`, `src/justifyfunctor.cpp`:
+the non-justifiable furniture is taken out and the measures' columns are
+scaled by the ratio; the last system stays ragged above
+`1 / min_last_justification`, Verovio's `--min-last-justification` 0.8;
+compression never squeezes ink below its minimum). `Layout::systems`
 reports each system's measure range, edges and barline x positions.
 
 API (mirrors the C++ `Toolkit` shape):
@@ -57,6 +62,5 @@ API (mirrors the C++ `Toolkit` shape):
 ## Roadmap beyond v0
 
 Beaming beyond pairs → multiple voices per staff → slurs/articulations →
-tuplets → lyrics → MEI input → horizontal justification to the system
-width. Each step ports the corresponding C++ behavior; nothing lands
-half-supported.
+tuplets → lyrics → MEI input → vertical justification. Each step ports
+the corresponding C++ behavior; nothing lands half-supported.
