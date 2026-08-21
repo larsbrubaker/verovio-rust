@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use crate::score::{Clef, Score};
+use crate::score::{BarlineStyle, Clef, Measure, Score};
 use crate::smufl;
 
 use super::justify::{justification_scale, last_system_is_justified};
@@ -153,7 +153,6 @@ impl<'a> Engraver<'a> {
 
     pub(super) fn run(mut self) -> Layout {
         let measures = &self.score.measures;
-        let barline_advance = self.barline_advance();
 
         let mut index = 0;
         let mut first = true;
@@ -162,7 +161,8 @@ impl<'a> Engraver<'a> {
             // Cast-off happens BEFORE a measure (never mid-measure — ties and
             // beams stay intact), on unjustified widths.
             let (end, spacings) = self.cast_off_system(index, first);
-            let justified = self.system_scale(first, &spacings, end == measures.len());
+            let justified =
+                self.system_scale(first, &measures[index..end], &spacings, end == measures.len());
             let scale = justified.map_or(1.0, |(scale, _)| scale);
 
             if !first {
@@ -172,30 +172,22 @@ impl<'a> Engraver<'a> {
             self.system_first_measure = index;
             for (i, (measure, spacing)) in measures[index..end].iter().zip(&spacings).enumerate() {
                 x = self.draw_measure(measure, spacing, x, scale);
+                let advance = self.measure_barline_advance(measure);
                 if i + 1 == spacings.len() {
                     // A justified system lands on its target by
                     // construction; absorb the floating-point drift of the
                     // summed segments so the last barline, the system's
                     // right edge and the layout width are exact.
                     if let Some((_, target)) = justified {
-                        let drift = target - barline_advance - x;
+                        let drift = target - advance - x;
                         if drift.abs() < 1e-6 {
                             x += drift;
                         }
                     }
                 }
-                // Measure barline across the system.
-                let top = self.staves[0].top;
-                let bottom = self.staves.last().unwrap().bottom();
-                let thickness = self.barline_thickness();
-                self.push(
-                    ElementKind::Barline,
-                    None,
-                    Primitive::Line { x1: x, y1: top, x2: x, y2: bottom, thickness },
-                    (x - thickness / 2.0, top, thickness, bottom - top),
-                );
+                self.draw_barline(x, measure.right_barline);
                 self.system_barlines.push(x);
-                x += barline_advance;
+                x += advance;
             }
             self.end_system(x, end);
             widest = widest.max(x);
@@ -213,9 +205,62 @@ impl<'a> Engraver<'a> {
         self.finish(widest)
     }
 
-    /// Barline stroke width.
+    /// Thin barline stroke width — Verovio `barLineWidth` 0.30 unit
+    /// (`src/options.cpp` 1236), a unit being half a staff space.
     pub(super) fn barline_thickness(&self) -> f64 {
-        (self.sp * 0.12).max(1.0)
+        (self.sp * 0.15).max(1.0)
+    }
+
+    /// Thick barline stroke width — `thickBarlineThickness` 1.0 unit
+    /// (`src/options.cpp` 1549).
+    fn thick_barline_thickness(&self) -> f64 {
+        0.5 * self.sp
+    }
+
+    /// Gap between the lines of a compound barline — `barLineSeparation`
+    /// 0.8 unit (`src/options.cpp` 1232).
+    fn barline_separation(&self) -> f64 {
+        0.4 * self.sp
+    }
+
+    /// A measure's right barline at `x` (`View::DrawBarLine`,
+    /// `src/view_page.cpp` 815–830, 911–913): the single form is one thin
+    /// line; the end form adds the thick line `barLineSeparation` plus
+    /// half of both widths to the right. Both lines are `Barline` elements;
+    /// `SystemInfo::barline_x` records the thin line's x.
+    fn draw_barline(&mut self, x: f64, style: BarlineStyle) {
+        let top = self.staves[0].top;
+        let bottom = self.staves.last().unwrap().bottom();
+        let thin = self.barline_thickness();
+        self.push(
+            ElementKind::Barline,
+            None,
+            Primitive::Line { x1: x, y1: top, x2: x, y2: bottom, thickness: thin },
+            (x - thin / 2.0, top, thin, bottom - top),
+        );
+        if style == BarlineStyle::End {
+            let thick = self.thick_barline_thickness();
+            let x2 = x + self.barline_separation() + (thick + thin) / 2.0;
+            self.push(
+                ElementKind::Barline,
+                None,
+                Primitive::Line { x1: x2, y1: top, x2, y2: bottom, thickness: thick },
+                (x2 - thick / 2.0, top, thick, bottom - top),
+            );
+        }
+    }
+
+    /// Staff-line advance past a measure's barline: the plain gap for a
+    /// single barline; for the end barline the staff lines run to the thick
+    /// line's right edge.
+    fn measure_barline_advance(&self, measure: &Measure) -> f64 {
+        match measure.right_barline {
+            BarlineStyle::Single => self.barline_advance(),
+            BarlineStyle::End => {
+                let (thin, thick) = (self.barline_thickness(), self.thick_barline_thickness());
+                self.barline_separation() + (thick + thin) / 2.0 + thick / 2.0
+            }
+        }
     }
 
     /// Staff-line gap after a measure's barline before the next measure.
@@ -230,12 +275,12 @@ impl<'a> Engraver<'a> {
     /// would otherwise open an empty system
     /// (`CastOffEncodingFunctor::VisitSb`).
     fn cast_off_system(&self, start: usize, first: bool) -> (usize, Vec<MeasureSpacing>) {
-        let barline_advance = self.barline_advance();
         let mut x = self.system_start_x(first);
         let mut end = start;
         let mut spacings = Vec::new();
         for (index, measure) in self.score.measures.iter().enumerate().skip(start) {
             let spacing = self.measure_spacing(measure);
+            let barline_advance = self.measure_barline_advance(measure);
             let break_before = end > start
                 && match self.breaks {
                     // Verovio `CastOffEncodingDoc`: `<sb/>` decides, width
@@ -264,6 +309,7 @@ impl<'a> Engraver<'a> {
     fn system_scale(
         &self,
         first: bool,
+        measures: &[Measure],
         spacings: &[MeasureSpacing],
         is_last: bool,
     ) -> Option<(f64, f64)> {
@@ -275,8 +321,11 @@ impl<'a> Engraver<'a> {
         // Non-justifiable: the left margin and opening furniture (Verovio's
         // scoreDef), plus each measure's barline gap; the right margin is
         // taken off the target instead.
-        let non_justifiable =
-            self.system_start_x(first) + spacings.len() as f64 * self.barline_advance();
+        let non_justifiable = self.system_start_x(first)
+            + measures
+                .iter()
+                .map(|m| self.measure_barline_advance(m))
+                .sum::<f64>();
         let target = width - self.margin;
         let scale = justification_scale(&segments, non_justifiable, target);
         if is_last && !last_system_is_justified(scale, self.min_last_justification) {

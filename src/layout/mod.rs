@@ -3,8 +3,7 @@
 //! to agg-gui's y-up world at draw time (`render.rs`).
 //!
 //! Ports the v0 slice of Verovio's layout (`src/view_element.cpp`,
-//! `src/note.cpp`, `src/beam.cpp` for the pair rule, `src/keysig.cpp` for
-//! signature positions, `src/horizontalaligner.cpp` for duration spacing,
+//! `src/note.cpp`, `src/keysig.cpp` for signature positions, `src/horizontalaligner.cpp` for duration spacing,
 //! `src/castofffunctor.cpp` for system breaks). Simplifications are marked
 //! `// v0:`.
 //!
@@ -38,7 +37,6 @@ pub enum ElementKind {
     Notehead,
     Stem,
     Flag,
-    Beam,
     Dot,
     Accidental,
     Rest,
@@ -215,6 +213,16 @@ impl StaffGeometry {
         let steps = pitch.diatonic_index() - bottom_ref.diatonic_index();
         self.bottom() - steps as f64 * self.space * 0.5
     }
+
+    /// Whether a pitch sits on a staff (or ledger) line rather than in a
+    /// space — Verovio's even `loc` (bottom line = 0, half-space steps).
+    pub(crate) fn on_line(&self, pitch: Pitch) -> bool {
+        let bottom_ref = match self.clef {
+            Clef::Treble => Pitch { step: 2, alter: 0, octave: 4 },
+            Clef::Bass => Pitch { step: 4, alter: 0, octave: 2 },
+        };
+        (pitch.diatonic_index() - bottom_ref.diatonic_index()) % 2 == 0
+    }
 }
 
 /// Per-key accidental columns: (letter step 0=C…6=B, staff line position)
@@ -229,19 +237,6 @@ pub(crate) fn signature_positions(clef: Clef, sharp: bool) -> [(u8, i32); 7] {
         (Clef::Treble, false) => [(6, 4), (2, 1), (5, 5), (1, 2), (4, 6), (0, 3), (3, 7)],
         (Clef::Bass, false) => [(6, 6), (2, 3), (5, 7), (1, 4), (4, 8), (0, 5), (3, 9)],
     }
-}
-
-/// Key-signature alteration for a step letter (sharp order F C G D A E B).
-pub fn key_alteration(step: u8, fifths: i32) -> i32 {
-    const SHARP_ORDER: [u8; 7] = [3, 0, 4, 1, 5, 2, 6];
-    const FLAT_ORDER: [u8; 7] = [6, 2, 5, 1, 4, 0, 3];
-    if fifths > 0 && SHARP_ORDER[..fifths.min(7) as usize].contains(&step) {
-        return 1;
-    }
-    if fifths < 0 && FLAT_ORDER[..(-fifths).min(7) as usize].contains(&step) {
-        return -1;
-    }
-    0
 }
 
 pub fn layout_score(score: &Score, options: &LayoutOptions) -> Layout {

@@ -1,7 +1,12 @@
-//! Measure content: notes, chords, rests, stems/flags/beams, ledger lines
-//! and accidentals, placed on the onset columns `spacing.rs` computes
-//! (Verovio `src/view_element.cpp`, `src/note.cpp`, `src/beam.cpp`). Ties
-//! are resolved afterwards over the whole score in `ties.rs`.
+//! Measure content: notes, chords, rests, stems/flags, ledger lines and
+//! accidentals, placed on the onset columns `spacing.rs` computes (Verovio
+//! `src/view_element.cpp`, `src/note.cpp`). Ties are resolved afterwards
+//! over the whole score in `ties.rs`.
+//!
+//! No beaming: Verovio builds beams only from encoded `<beam>` elements
+//! (`src/iomusxml.cpp` `ReadMusicXmlBeamStart`, see `docs/porting.md`
+//! fact 1), so `<beam>`-less input — the whole v0 subset — engraves every
+//! eighth as a flagged note. `<beam>` import is a roadmap item.
 
 use std::collections::HashMap;
 
@@ -11,7 +16,7 @@ use crate::smufl;
 use super::engraver::Engraver;
 use super::spacing::MeasureSpacing;
 use super::ties::MeasurePlacement;
-use super::{key_alteration, ElementKind, Primitive};
+use super::{ElementKind, Primitive};
 
 impl Engraver<'_> {
     /// Engrave one measure: merge both voices' onsets into shared columns
@@ -42,33 +47,12 @@ impl Engraver<'_> {
     }
 
     fn draw_voice(&mut self, voice: &[Event], staff_index: usize, column_x: &HashMap<i32, f64>) {
-        let mut i = 0;
-        while i < voice.len() {
-            let event = &voice[i];
+        for event in voice {
             let x = column_x[&event.onset_units];
             if event.is_rest() {
                 self.draw_rest(event, staff_index, x);
-                i += 1;
-                continue;
-            }
-            // Simple pair beaming (`src/beam.cpp` reduced to the exercise
-            // rule): two adjacent eighths beam when the first starts the
-            // pair (even eighth index).
-            let beam_pair = event.duration.base_units == 1
-                && !event.duration.dotted
-                && event.onset_units % 2 == 0
-                && i + 1 < voice.len()
-                && !voice[i + 1].is_rest()
-                && voice[i + 1].duration.base_units == 1
-                && !voice[i + 1].duration.dotted
-                && voice[i + 1].onset_units == event.onset_units + 1;
-            if beam_pair {
-                let next_x = column_x[&voice[i + 1].onset_units];
-                self.draw_beamed_pair(event, &voice[i + 1], staff_index, x, next_x);
-                i += 2;
             } else {
-                self.draw_event(event, staff_index, x, true);
-                i += 1;
+                self.draw_event(event, staff_index, x);
             }
         }
     }
@@ -94,6 +78,10 @@ impl Engraver<'_> {
         let id = event.rest_id.clone();
         self.glyph(ElementKind::Rest, id.clone(), ch, x, y);
         if event.duration.dotted {
+            // Rests sit on a line (middle line; the whole rest hangs from
+            // the line above), so the dot moves up into the space above
+            // (`CalcDotsFunctor::VisitRest`, `src/calcdotsfunctor.cpp`
+            // 147–150: an even loc gets +1).
             let w = self.glyph_width(ch);
             self.glyph(
                 ElementKind::Dot,
@@ -114,15 +102,9 @@ impl Engraver<'_> {
         }
     }
 
-    /// Engrave one note/chord event; returns (stem_x, stem_tip_y, stem_up)
-    /// so beaming can attach.
-    fn draw_event(
-        &mut self,
-        event: &Event,
-        staff_index: usize,
-        x: f64,
-        with_flag: bool,
-    ) -> (f64, f64, bool) {
+    /// Engrave one note/chord event: ledger lines, noteheads, dots,
+    /// accidentals, stem and flag.
+    fn draw_event(&mut self, event: &Event, staff_index: usize, x: f64) {
         let staff_middle = self.staves[staff_index].middle();
         let head = Self::notehead_char(event.duration);
         let head_w = self.glyph_width(head);
@@ -151,20 +133,29 @@ impl Engraver<'_> {
             self.draw_ledger_lines(staff_index, x, y, head_w);
             self.glyph(ElementKind::Notehead, Some(note.id.clone()), head, x, y);
             if event.duration.dotted {
+                // `Note::CalcDotLocations` (`src/note.cpp` 1012–1025): the
+                // dot takes the note's staff location, shifted into the
+                // space above when the note sits on a line (one layer →
+                // always upward); in a space it stays at the note's y.
+                // v0: chord dots are placed per note by the same rule
+                // (Verovio's chord-wide collision pass is a later step).
+                let dot_y = if self.staves[staff_index].on_line(note.pitch) {
+                    y - 0.5 * self.sp
+                } else {
+                    y
+                };
                 self.glyph(
                     ElementKind::Dot,
                     Some(note.id.clone()),
                     smufl::AUGMENTATION_DOT,
                     x + head_w + 0.35 * self.sp,
-                    y - 0.5 * self.sp,
+                    dot_y,
                 );
             }
             self.draw_accidental(note, x, y);
         }
 
         // Stem + flag (whole notes have none).
-        let mut stem_x = x;
-        let mut tip_y = farthest;
         if event.duration.base_units < 8 {
             let top_y = ys.iter().cloned().fold(f64::INFINITY, f64::min);
             let bottom_y = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -175,8 +166,6 @@ impl Engraver<'_> {
             } else {
                 (x + thickness / 2.0, top_y, bottom_y + stem_len)
             };
-            stem_x = x1;
-            tip_y = y2;
             let note_id = event.notes.first().map(|n| n.id.clone());
             self.push(
                 ElementKind::Stem,
@@ -184,7 +173,7 @@ impl Engraver<'_> {
                 Primitive::Line { x1, y1, x2: x1, y2, thickness },
                 (x1 - thickness / 2.0, y1.min(y2), thickness, (y2 - y1).abs()),
             );
-            if with_flag && event.duration.base_units == 1 {
+            if event.duration.base_units == 1 {
                 let flag = if stem_up {
                     smufl::FLAG_8TH_UP
                 } else {
@@ -193,23 +182,6 @@ impl Engraver<'_> {
                 self.glyph(ElementKind::Flag, note_id, flag, x1, y2);
             }
         }
-        (stem_x, tip_y, stem_up)
-    }
-
-    fn draw_beamed_pair(&mut self, a: &Event, b: &Event, staff_index: usize, xa: f64, xb: f64) {
-        let (sxa, tya, up_a) = self.draw_event(a, staff_index, xa, false);
-        let (sxb, tyb, _up_b) = self.draw_event(b, staff_index, xb, false);
-        // v0: the pair beams at the first stem's direction; a level beam at
-        // the more extreme tip keeps both stems >= minimum length.
-        let beam_y = if up_a { tya.min(tyb) } else { tya.max(tyb) };
-        let thickness = 0.5 * self.sp;
-        let id = a.notes.first().map(|n| n.id.clone());
-        self.push(
-            ElementKind::Beam,
-            id,
-            Primitive::Line { x1: sxa, y1: beam_y, x2: sxb, y2: beam_y, thickness },
-            (sxa, beam_y - thickness / 2.0, sxb - sxa, thickness),
-        );
     }
 
     fn draw_ledger_lines(&mut self, staff_index: usize, x: f64, y: f64, head_w: f64) {
@@ -252,15 +224,16 @@ impl Engraver<'_> {
         }
     }
 
-    /// The accidental glyph a note prints, if any. A glyph appears when the
-    /// encoding says so, or when the pitch contradicts the key signature
-    /// (ties never re-print — matches the importer subset where tied notes
-    /// carry no accidental).
+    /// The accidental glyph a note prints, if any: only an explicit
+    /// `<accidental>` draws one. Verovio's importer writes `@accid` only
+    /// from `<accidental>`; a note without it carries `@accid.ges` alone
+    /// (from the key signature / measure carry) and `DrawAccid` returns
+    /// early without `@accid` (`src/iomusxml.cpp` 3120–3190,
+    /// `src/view_element.cpp` 255–259; `docs/porting.md` fact 2). The
+    /// glyph follows the spelled `<alter>` — v0 simplification of reading
+    /// the `<accidental>` text, identical for well-formed input.
     pub(super) fn accidental_glyph(&self, note: &Note) -> Option<char> {
-        let needed = note.explicit_accidental
-            || (!note.tie_stop
-                && note.pitch.alter != key_alteration(note.pitch.step, self.score.fifths));
-        if !needed {
+        if !note.explicit_accidental {
             return None;
         }
         Some(match note.pitch.alter {

@@ -152,8 +152,10 @@ fn grand_staff_gets_brace_and_two_staves() {
     assert_eq!(layout.timemap[0].note_ids, ["note-0", "note-1"]);
 }
 
+/// Verovio never infers beams (`docs/porting.md` fact 1): `<beam>`-less
+/// eighths — even an adjacent on-beat pair — engrave as flagged notes.
 #[test]
-fn eighth_pairs_beam_and_lone_eighths_flag() {
+fn beamless_eighths_flag_even_as_a_pair() {
     let xml = simple_xml(
         r#"
       <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note>
@@ -164,18 +166,12 @@ fn eighth_pairs_beam_and_lone_eighths_flag() {
     let mut toolkit = Toolkit::new();
     toolkit.load_music_xml(&xml).unwrap();
     let layout = toolkit.layout(&LayoutOptions::default());
-    let beams = layout
-        .elements
-        .iter()
-        .filter(|e| e.kind == ElementKind::Beam)
-        .count();
     let flags = layout
         .elements
         .iter()
         .filter(|e| e.kind == ElementKind::Flag)
         .count();
-    assert_eq!(beams, 1, "the adjacent eighth pair beams");
-    assert_eq!(flags, 0, "beamed eighths carry no flags");
+    assert_eq!(flags, 2, "both eighths carry flags");
 }
 
 #[test]

@@ -10,7 +10,7 @@
 use quick_xml::events::Event as XmlEvent;
 use quick_xml::Reader;
 
-use crate::score::{Clef, Duration, Event, Measure, Note, Pitch, Score};
+use crate::score::{BarlineStyle, Clef, Duration, Event, Measure, Note, Pitch, Score};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
@@ -228,6 +228,7 @@ pub fn parse_music_xml(data: &[u8]) -> Result<Score, ImportError> {
                 print.attribute("new-system") == Some("yes")
                     || print.attribute("new-page") == Some("yes")
             }),
+            right_barline: right_barline_style(measure),
             ..Measure::default()
         };
         // <chord/> members attach to the immediately preceding note in
@@ -370,6 +371,29 @@ fn parse_note_into(
         *last_event_voice = Some(staff_index);
     }
     Ok(())
+}
+
+/// The measure's right barline from its `<barline>` elements
+/// (`ReadMusicXmlBarLine`, `src/iomusxml.cpp` 2136–2157): a `<barline>`
+/// without `location` or with `location="right"` sets `@right`;
+/// `light-heavy` maps to `BARRENDITION_end` (`ConvertStyleToRend`, 4622),
+/// every other style in the subset to single. Left/middle barlines and
+/// repeats are outside the subset and ignored.
+fn right_barline_style(measure: &Element) -> BarlineStyle {
+    let mut style = BarlineStyle::Single;
+    for barline in measure.elements("barline") {
+        if !matches!(barline.attribute("location"), None | Some("right")) {
+            continue;
+        }
+        let bar_style = barline
+            .first("bar-style")
+            .map(|b| b.string_value().trim().to_string());
+        style = match bar_style.as_deref() {
+            Some("light-heavy") if barline.first("repeat").is_none() => BarlineStyle::End,
+            _ => BarlineStyle::Single,
+        };
+    }
+    style
 }
 
 fn first_text(element: &Element, path: &[&str]) -> Option<String> {

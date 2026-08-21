@@ -90,11 +90,14 @@ This matches the KeyInSight exercise subset.
 
 Engraving: five-line staves, brace + connected barlines for grand staff,
 G/F clefs, key/time signatures, noteheads with stems (direction by staff
-middle-line rule), eighth-note flags and simple pair beaming, augmentation
-dots, accidentals (sharp/flat/natural with key-signature awareness),
-ledger lines, ties as bezier slurs, quarter/half/whole/eighth rests,
-end barline. Horizontal spacing is Verovio's power law
-(`Alignment::HorizontalSpaceForDuration`, options `spacing_linear` /
+middle-line rule), eighth-note flags (no beaming — faithful to Verovio
+for `<beam>`-less input, see fact 1 above), augmentation dots (line →
+space above, space → same y), accidentals (glyph only for an explicit
+`<accidental>`, fact 2), ledger lines, ties as bezier slurs resolved
+across measures and split at system breaks (fact 4),
+quarter/half/whole/eighth rests, single barlines plus the light-heavy
+end barline when `<barline>` encodes it (fact 3). Horizontal spacing is
+Verovio's power law (`Alignment::HorizontalSpaceForDuration`, options `spacing_linear` /
 `spacing_non_linear`) with a per-column minimum so ink never overlaps;
 Systems are cast off either greedily against `system_width`
 (`Breaks::Auto`) or exactly at encoded `<print new-system="yes"/>` breaks
@@ -117,6 +120,7 @@ API (mirrors the C++ `Toolkit` shape):
 
 ## Roadmap beyond v0
 
-Beaming beyond pairs → multiple voices per staff → slurs/articulations →
-tuplets → lyrics → MEI input → vertical justification. Each step ports
+`<beam>` import (beams are never inferred) → multiple voices per staff →
+slurs/articulations → tuplets → lyrics → MEI input → vertical
+justification. Each step ports
 the corresponding C++ behavior; nothing lands half-supported.

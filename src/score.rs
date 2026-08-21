@@ -97,6 +97,21 @@ impl Event {
     }
 }
 
+/// The rendition of a measure's right barline — the slice of Verovio's
+/// `data_BARRENDITION` (`@right`) the subset carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BarlineStyle {
+    /// A plain thin line (`BARRENDITION_single`, the default when nothing
+    /// is encoded — `src/measure.cpp` 647).
+    #[default]
+    Single,
+    /// Thin + thick final barline (`BARRENDITION_end`), from MusicXML
+    /// `<barline><bar-style>light-heavy</bar-style></barline>`
+    /// (`src/iomusxml.cpp` `ConvertStyleToRend`, 4622). Verovio never
+    /// adds one on its own — see `docs/porting.md` fact 3.
+    End,
+}
+
 /// One measure: up to two voices (voice 0 = staff 1/treble, voice 1 =
 /// staff 2/bass in the v0 subset's one-voice-per-staff world).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -106,6 +121,8 @@ pub struct Measure {
     /// `<print new-system="yes"/>`, Verovio's `<sb/>`). Honored when
     /// laying out with `Breaks::Encoded`.
     pub system_break_before: bool,
+    /// The measure's right barline (`<barline location="right">`).
+    pub right_barline: BarlineStyle,
 }
 
 /// Clef of a staff.
