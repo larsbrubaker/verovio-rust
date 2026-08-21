@@ -13,7 +13,7 @@ name = "verovio_rust"
 crate-type = ["rlib"]
 
 [dependencies]
-agg-gui = "0.2"
+agg-gui = "0.4"
 quick-xml = "0.36"
 
 # ---------------------------------------------------------------------------
