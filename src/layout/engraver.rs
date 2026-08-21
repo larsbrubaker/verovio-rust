@@ -18,6 +18,7 @@ use crate::smufl;
 
 use super::justify::{justification_scale, last_system_is_justified};
 use super::spacing::{MeasureSpacing, Segment};
+use super::ties::MeasurePlacement;
 use super::{
     signature_positions, Breaks, ElementKind, LaidOutElement, Layout, LayoutOptions, Primitive,
     StaffGeometry, SystemInfo,
@@ -44,6 +45,10 @@ pub(super) struct Engraver<'a> {
     /// Barline x positions of the system being filled (per measure; the
     /// opening barline is prepended when the system closes).
     system_barlines: Vec<f64>,
+    /// Where every measure landed (system, column x, staff tops), indexed
+    /// by score measure — the system-level tie pass (`ties.rs`) reads it
+    /// once all systems are drawn.
+    pub(super) measure_placements: Vec<MeasurePlacement>,
 }
 
 impl<'a> Engraver<'a> {
@@ -81,6 +86,7 @@ impl<'a> Engraver<'a> {
             system_left: margin,
             system_first_measure: 0,
             system_barlines: Vec::new(),
+            measure_placements: Vec::new(),
         }
     }
 
@@ -181,7 +187,7 @@ impl<'a> Engraver<'a> {
                 // Measure barline across the system.
                 let top = self.staves[0].top;
                 let bottom = self.staves.last().unwrap().bottom();
-                let thickness = (self.sp * 0.12).max(1.0);
+                let thickness = self.barline_thickness();
                 self.push(
                     ElementKind::Barline,
                     None,
@@ -200,7 +206,16 @@ impl<'a> Engraver<'a> {
                 break;
             }
         }
+        // Ties are control elements resolved over the whole score, after
+        // every system has its geometry (Verovio draws them in the
+        // system's control-element pass, `View::DrawSystem`).
+        self.draw_ties();
         self.finish(widest)
+    }
+
+    /// Barline stroke width.
+    pub(super) fn barline_thickness(&self) -> f64 {
+        (self.sp * 0.12).max(1.0)
     }
 
     /// Staff-line gap after a measure's barline before the next measure.
@@ -365,7 +380,7 @@ impl<'a> Engraver<'a> {
         // Opening barline connecting the system.
         let top = self.staves[0].top;
         let bottom = self.staves.last().unwrap().bottom();
-        let bar_thickness = (self.sp * 0.12).max(1.0);
+        let bar_thickness = self.barline_thickness();
         self.push(
             ElementKind::Barline,
             None,

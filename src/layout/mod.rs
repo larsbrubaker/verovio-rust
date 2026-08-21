@@ -11,12 +11,14 @@
 //! Module layout: this file holds the public types and options;
 //! [`engraver`] runs systems (cast-off, staff furniture), [`spacing`] places
 //! the onset columns of a measure, [`justify`] stretches them to the
-//! system width, [`elements`] engraves notes/rests/ties.
+//! system width, [`elements`] engraves notes/rests, [`ties`] resolves and
+//! draws ties over the finished systems.
 
 mod elements;
 mod engraver;
 mod justify;
 mod spacing;
+mod ties;
 
 use std::collections::HashMap;
 use std::ops::Range;
