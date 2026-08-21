@@ -24,6 +24,62 @@ subset simplifies (e.g. per-column ink extents instead of Verovio's full
 bounding-box `AdjustXPos` pass), say so explicitly at the simplification
 site.
 
+## Verified against the C++ (6.2.1, `verovio-cpp-reference/`)
+
+Facts checked in the pinned source before porting the corresponding
+behavior — re-verify against these lines if the submodule is ever moved.
+
+1. **Beams come only from `<beam>`; there is no auto-beaming.**
+   `src/iomusxml.cpp` `ReadMusicXmlNote`: a beam opens only on
+   `beam[@number='1' and text()='begin']` (lines 4161–4224) and
+   `ReadMusicXmlBeamStart` (4259–4271) is the only place a `Beam` is
+   created. `<beam>`-less MusicXML therefore engraves every eighth as a
+   flagged note (`src/view_element.cpp` `DrawFlag`, 911; `DrawStem`, 1689).
+   This port does the same: **no beaming** for `<beam>`-less input; `<beam>`
+   import is a roadmap item (below).
+2. **Only a written `@accid` draws a glyph; `<alter>` never does.**
+   `<accidental>` → `AddAccidental` → `accid->SetAccid(...)`
+   (`src/iomusxml.cpp` 3120–3126, 4015–4036). A note *without*
+   `<accidental>` gets an `Accid` carrying only `@accid.ges`, copied from
+   the carried-over accidental map (3153–3190); that map is reset to the
+   key signature at every measure (1876–1877, `ResetAccidentals`) and
+   updated by written accidentals (3186–3190, 4432–4434). `<alter>` is read
+   only for tablature tuning (3546), never for a note's pitch spelling
+   (the spec's "`<alter>` → `@accid.ges`" is thus slightly off — gestural
+   comes from the carry map, and the conclusion is unchanged). The renderer
+   returns early without `@accid` (`src/view_element.cpp` `DrawAccid`,
+   255–259) and draws `GetSymbolStr` of `@accid` (271; `src/accid.cpp`
+   104–108). This port draws the accidental glyph **only for an explicit
+   `<accidental>`**, and still keeps `<alter>` for the pitch (MIDI) value.
+3. **No automatic final barline.** The MusicXML importer sets
+   `BARRENDITION_end` (thin + thick) only from an encoded
+   `<barline><bar-style>light-heavy</bar-style></barline>`
+   (`ReadMusicXmlBarLine`, `src/iomusxml.cpp` 2136–2157; `ConvertStyleToRend`
+   4622); a measure without `@right` renders a single barline
+   (`src/measure.cpp` 647). The only automatic `BARRENDITION_end` is the
+   mensural→CMN converter (`src/convertfunctor.cpp` 794), not a MusicXML
+   path. **The spec's assumption that the last measure always gets a
+   light-heavy barline is wrong for 6.2.1**; this port follows the C++:
+   `<barline>` with `light-heavy` → thin + thick (`src/view_page.cpp`
+   `DrawBarLine` 815–830, 911–913: thin `barLineWidth` 0.30 unit, thick
+   `thickBarlineThickness` 1.0 unit, gap `barLineSeparation` 0.8 unit,
+   `src/options.cpp` 1230–1237, 1548–1550), anything else → single.
+4. **Ties resolve across measures.** `MatchTies` (`src/iomusxml.cpp`
+   2023–2047) pairs an open tie with the earliest later note of identical
+   MIDI pitch (`Note::IsEnharmonicWith`, `src/note.cpp` 806) in the same
+   layer, across measure boundaries (the open-tie stack survives the
+   measure, 1987–1995). Across a system break a tie is drawn twice
+   (`src/view_control.cpp` 230–262: `SPANNING_START` to the last measure's
+   right barline, `SPANNING_END` from the first measure's left barline;
+   `src/tie.cpp` 416–474 for the endpoints).
+5. **Augmentation dots.** A single note's dot sits at the note's staff
+   location, shifted into the space above when the note is on a line
+   (`Note::CalcDotLocations`, `src/note.cpp` 1012–1025; one layer → always
+   upward). A rest's dot likewise moves up one half-space from an on-line
+   location (`CalcDotsFunctor::VisitRest`, `src/calcdotsfunctor.cpp`
+   131–151); rests default to the middle line (loc 4), the whole rest two
+   half-spaces higher (`src/calcalignmentpitchposfunctor.cpp` 172–178).
+
 ## The v0 subset (current)
 
 Input: MusicXML `score-partwise`, single part, 1–2 staves (a single
