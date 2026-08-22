@@ -5,12 +5,13 @@
 //! rendered by `verovio@6.2.0` — engraving-identical to the 6.2.1
 //! reference; see the harness README for the schema).
 //!
-//! The goldens live in the sibling KeyInSight checkout
-//! (`../KeyInSight/tools/reference-harness`); when that checkout or the
-//! goldens are missing the test prints why and passes (it cannot gate
-//! what it cannot see), so the skip is loud on purpose — unless
-//! `VEROVIO_GOLDENS_REQUIRED=1` is set, which turns the skip into a
-//! failure (for a CI that checks out both repositories).
+//! The goldens live in the KeyInSight checkout, either the one this repo
+//! is a submodule of (`../tools/reference-harness`) or a sibling one
+//! (`../KeyInSight/tools/reference-harness`); when neither is there the
+//! test prints why and passes (it cannot gate what it cannot see), so the
+//! skip is loud on purpose — unless `VEROVIO_GOLDENS_REQUIRED=1` is set,
+//! which turns the skip into a failure (for a CI that checks out both
+//! repositories).
 //!
 //! Units: the goldens are in Verovio SVG viewBox units with one staff
 //! space = 180 units and a 500-unit page margin; this test lays out with
@@ -29,12 +30,13 @@
 //!   `DOT_X_TOLERANCE`, `DOT_Y_TOLERANCE`, flags exact);
 //! - tie endpoints (printed; gated from step 9 of the parity plan).
 //!
-//! The tolerances gate every render except the ones in
-//! `KNOWN_DEVIATIONS`, whose remaining gap is owned by a later step of the
-//! parity plan (those are still compared and printed, and the
-//! distribution gates below include them). The worst cases per category
-//! are printed (`cargo test -- --nocapture`) — that print is the parity
-//! scoreboard the port tracks.
+//! The tolerances gate every render in every category except the
+//! (render, category) pairs in `KNOWN_DEVIATIONS`, whose remaining gap is
+//! owned by a later step of the parity plan; every other category of
+//! those renders is gated like any other (those deltas are still compared
+//! and printed, and the distribution gates below include them). The worst
+//! cases per category are printed (`cargo test -- --nocapture`) — that
+//! print is the parity scoreboard the port tracks.
 
 #[path = "golden_metrics_tests/goldens.rs"]
 mod goldens;
@@ -82,30 +84,52 @@ const MIN_NOTE_X_WITHIN_10: f64 = 0.97;
 const MIN_NOTE_X_WITHIN_45: f64 = 0.99;
 const MIN_BARLINE_WITHIN_45: f64 = 0.99;
 
-/// Renders whose worst deltas exceed the tolerances for a reason owned by
-/// a later step of the parity plan (name → why). They are compared and
-/// printed like every other render; only the per-render maxima skip the
-/// gate. Remove an entry when its step lands.
-const KNOWN_DEVIATIONS: &[(&str, &str)] = &[
+/// The gated categories of the scoreboard: one exemption in
+/// `KNOWN_DEVIATIONS` covers exactly one of these, for exactly one render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Category {
+    StaffTop,
+    Barline,
+    NoteX,
+    NoteY,
+    StemX,
+    StemY,
+    AccidX,
+    DotX,
+    DotY,
+    Tie,
+}
+
+/// The (render, category) pairs whose worst delta exceeds that category's
+/// tolerance for a reason owned by a later step of the parity plan
+/// (why). They are compared and printed like every other render, and every
+/// *other* category of the same render is still gated; only this one pair
+/// skips the per-render maximum. Remove an entry when its step lands.
+const KNOWN_DEVIATIONS: &[(&str, Category, &str)] = &[
     (
         "moonlight-opening",
-        "chords: notehead shifts for seconds and stacked accidentals (step 8); ties as floating          positioners in the staff overflow push its systems apart (step 9)",
+        Category::StaffTop,
+        "ties as floating positioners in the staff overflow push its systems apart (step 9)",
     ),
-    ("gymnopedie-1", "chords: stacked accidentals (step 8)"),
+    ("gymnopedie-1", Category::AccidX, "chords: stacked accidentals (step 8)"),
 ];
 
-fn is_known_deviation(name: &str) -> bool {
-    KNOWN_DEVIATIONS.iter().any(|(known, _)| *known == name)
+fn is_known_deviation(name: &str, category: Category) -> bool {
+    KNOWN_DEVIATIONS
+        .iter()
+        .any(|(known, known_category, _)| *known == name && *known_category == category)
 }
 
 
+/// The reference harness of either checkout layout: this repo as a
+/// submodule of KeyInSight (`../tools`) first, then a sibling KeyInSight
+/// checkout (`../KeyInSight/tools`).
 fn harness_dir() -> Option<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("KeyInSight")
-        .join("tools")
-        .join("reference-harness");
-    dir.join("goldens").is_dir().then_some(dir)
+    let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    [parent.join("tools"), parent.join("KeyInSight").join("tools")]
+        .into_iter()
+        .map(|tools| tools.join("reference-harness"))
+        .find(|dir| dir.join("goldens").is_dir())
 }
 
 fn input_for(harness: &Path, name: &str) -> Option<PathBuf> {
@@ -253,14 +277,14 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
         return;
     }
     board.structure_match += 1;
-    let gated = !is_known_deviation(&golden.name);
+    let gated = |category: Category| !is_known_deviation(&golden.name, category);
 
     // Staff tops (page-local, page 1 only) and barlines.
     let tops = rust_staff_tops(layout, score_staves);
     for (i, (rust, gold)) in layout.systems.iter().zip(&golden.systems).enumerate() {
         if gold.page == 1 {
             for (s, (r_top, (g_top, _))) in tops[i].iter().zip(&gold.staves).enumerate() {
-                board.staff_top.note(gated, (r_top - g_top).abs(), || {
+                board.staff_top.note(gated(Category::StaffTop), (r_top - g_top).abs(), || {
                     format!("{tag} system {i} staff {s}: rust {} vs verovio {g_top}", r_top)
                 });
             }
@@ -268,7 +292,7 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
         // Rust lists the opening barline first.
         for (m, (r_x, g_x)) in rust.barline_x[1..].iter().zip(&gold.barline_x).enumerate() {
             let r_x = r_x - PAGE_MARGIN;
-            board.barline.note(gated, (r_x - g_x).abs(), || {
+            board.barline.note(gated(Category::Barline), (r_x - g_x).abs(), || {
                 format!("{tag} system {i} measure {m}: rust {r_x} vs verovio {g_x}")
             });
         }
@@ -294,11 +318,11 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
         // The structure matched, so the golden's system index is ours; the
         // voice is the staff.
         let rust_staff_top = tops[note.system][*voice];
-        board.note_x.note(gated, (x - note.x).abs(), || {
+        board.note_x.note(gated(Category::NoteX), (x - note.x).abs(), || {
             format!("{tag} {id} (onset {} slot {}): x rust {x} vs verovio {}", note.onset, note.slot, note.x)
         });
         let (ry, gy) = (y - rust_staff_top, note.y - note.staff_top);
-        board.note_y.note(gated, (ry - gy).abs(), || {
+        board.note_y.note(gated(Category::NoteY), (ry - gy).abs(), || {
             format!("{tag} {id} (onset {} slot {}): y rust {ry} vs verovio {gy}", note.onset, note.slot)
         });
 
@@ -310,13 +334,13 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
         let grel = |v: f64| v - note.staff_top;
         match (note.stem, first.and_then(|p| p.stem)) {
             (Some((gx, gy1, gy2)), Some((rx, ry1, ry2))) => {
-                board.stem_x.note(gated, (rx - gx).abs(), || {
+                board.stem_x.note(gated(Category::StemX), (rx - gx).abs(), || {
                     format!("{tag} {id}: stem x rust {rx} vs verovio {gx}")
                 });
-                board.stem_y.note(gated, (rel(ry1) - grel(gy1)).abs(), || {
+                board.stem_y.note(gated(Category::StemY), (rel(ry1) - grel(gy1)).abs(), || {
                     format!("{tag} {id}: stem y1 rust {} vs verovio {}", rel(ry1), grel(gy1))
                 });
-                board.stem_y.note(gated, (rel(ry2) - grel(gy2)).abs(), || {
+                board.stem_y.note(gated(Category::StemY), (rel(ry2) - grel(gy2)).abs(), || {
                     format!("{tag} {id}: stem y2 rust {} vs verovio {}", rel(ry2), grel(gy2))
                 });
             }
@@ -324,7 +348,7 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
             _ => board.stem_missing += 1,
         }
         match (note.accid_x, own.and_then(|p| p.accid_x)) {
-            (Some(gx), Some(rx)) => board.accid_x.note(gated, (rx - gx).abs(), || {
+            (Some(gx), Some(rx)) => board.accid_x.note(gated(Category::AccidX), (rx - gx).abs(), || {
                 format!("{tag} {id}: accidental x rust {rx} vs verovio {gx}")
             }),
             (None, None) => {}
@@ -336,10 +360,10 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
         let in_chord = events.values().filter(|(f, _, _)| *f == first_id).count() > 1;
         match (note.dot, own.and_then(|p| p.dot)) {
             (Some((gx, gy)), Some((rx, ry))) => {
-                board.dot_x.note(gated, (rx - gx).abs(), || {
+                board.dot_x.note(gated(Category::DotX), (rx - gx).abs(), || {
                     format!("{tag} {id}: dot x rust {rx} vs verovio {gx}")
                 });
-                board.dot_y.note(gated, (rel(ry) - grel(gy)).abs(), || {
+                board.dot_y.note(gated(Category::DotY), (rel(ry) - grel(gy)).abs(), || {
                     format!("{tag} {id}: dot y rust {} vs verovio {}", rel(ry), grel(gy))
                 });
             }
@@ -382,10 +406,10 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
             continue;
         };
         let kind = if tie.span { "tie-span" } else { "tie" };
-        board.tie_start.note(gated, (x1 - tie.x1).abs().max((y1 - tie.y1).abs()), || {
+        board.tie_start.note(gated(Category::Tie), (x1 - tie.x1).abs().max((y1 - tie.y1).abs()), || {
             format!("{tag} {kind} {id}: start rust ({x1}, {y1}) vs verovio ({}, {})", tie.x1, tie.y1)
         });
-        board.tie_end.note(gated, (x2 - tie.x2).abs().max((y2 - tie.y2).abs()), || {
+        board.tie_end.note(gated(Category::Tie), (x2 - tie.x2).abs().max((y2 - tie.y2).abs()), || {
             format!("{tag} {kind} {id}: end rust ({x2}, {y2}) vs verovio ({}, {})", tie.x2, tie.y2)
         });
     }
@@ -402,7 +426,7 @@ fn skip(why: &str) {
 #[test]
 fn layout_matches_the_verovio_goldens() {
     let Some(harness) = harness_dir() else {
-        skip("no reference harness goldens at ../KeyInSight/tools/reference-harness/goldens");
+        skip("no reference harness goldens at ../tools or ../KeyInSight/tools (reference-harness/goldens)");
         return;
     };
     let mut layouts: Vec<PathBuf> = fs::read_dir(harness.join("goldens"))
@@ -460,8 +484,8 @@ fn layout_matches_the_verovio_goldens() {
     board.tie_end.report("tie end (max of |dx|, |dy|)");
     eprintln!("  ties unmatched: {}", board.tie_missing);
     eprintln!("  notes unmatched by (onset, slot): {}", board.notes_missing);
-    for (name, why) in KNOWN_DEVIATIONS {
-        eprintln!("  known deviation: {name} — {why}");
+    for (name, category, why) in KNOWN_DEVIATIONS {
+        eprintln!("  known deviation: {name} / {category:?} — {why}");
     }
 
     assert!(board.renders > 0, "no golden was compared");

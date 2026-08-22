@@ -22,6 +22,16 @@ jobs:
           repository: larsbrubaker/agg-gui
           path: agg-gui
 
+      # golden_metrics_tests gates the layout against the Verovio goldens
+      # of the KeyInSight reference harness; without this checkout it can
+      # only skip, so CI takes the sibling layout it looks for
+      # (../KeyInSight/tools/reference-harness) and requires it below.
+      - name: Checkout sibling KeyInSight (reference-harness goldens)
+        uses: actions/checkout@v4
+        with:
+          repository: larsbrubaker/KeyInSight
+          path: KeyInSight
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -41,6 +51,12 @@ jobs:
       - name: Run tests
         working-directory: verovio-rust
         run: cargo test
+
+      - name: Golden parity against the Verovio reference harness
+        working-directory: verovio-rust
+        env:
+          VEROVIO_GOLDENS_REQUIRED: "1"
+        run: cargo test --test golden_metrics_tests -- --nocapture
 
       - name: Clippy
         working-directory: verovio-rust

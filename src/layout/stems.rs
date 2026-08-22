@@ -180,14 +180,15 @@ impl Engraver<'_> {
     /// attachment point and length per `CalcStemFunctor::VisitStem`, then
     /// the middle-line extension and the flag placement adjustment.
     pub(super) fn stem_plan(&self, locs: &[i32], head: char, flagged: bool) -> StemPlan {
-        let up = if locs.len() == 1 { note_stem_up(locs[0]) } else { chord_stem_up(locs) };
-        let (low, high) = (locs[0], *locs.last().expect("a stemmed event has notes"));
+        let low = *locs.first().expect("a stemmed event has notes");
+        let high = *locs.last().expect("a stemmed event has notes");
+        let up = if locs.len() == 1 { note_stem_up(low) } else { chord_stem_up(locs) };
         let (y_low, y_high) = (loc_y(low), loc_y(high));
         // `Chord::GetYExtremes`: `m_chordStemLength = yMin - yMax` (≤ 0);
         // zero for a single note.
         let chord_len = y_low - y_high;
-        // `GetDrawingStemWidth / 2`: `stemWidth` 0.20 × unit as an `int`.
-        let stem_shift = ((0.20_f64 * REF_UNIT as f64) as i64) / 2;
+        // `GetDrawingStemWidth / 2`: `stemWidth` × unit as an `int`.
+        let stem_shift = ((self.defaults.stem_width * REF_UNIT as f64) as i64) / 2;
         // `Chord::CalcStemLenInThirdUnits`: the top note's length for an up
         // stem, the bottom note's for a down stem.
         let third_unit = REF_UNIT / 3;
@@ -202,7 +203,13 @@ impl Engraver<'_> {
             (px + stem_shift, y_high + py, -(base_stem + chord_len - py))
         };
         // Extend a stem that ends short of the middle line to reach it
-        // (458–470; `flagHeight` is 0 for eighths).
+        // (458–470). The reference adds `flagHeight` there, but in 6.2.1
+        // that term is 0 for **every** duration, not just the eighth: the
+        // `stemEnd` assignments of `CalcStemFunctor::VisitStem`
+        // (`src/calcstemfunctor.cpp` 440–455) are commented out, so the
+        // local `Point stemEnd` keeps its default-constructed (0, 0) and
+        // `flagHeight` is measured from it as 0. A later 16th/32nd port
+        // must keep it 0 — do not "restore" a non-zero value.
         let center = loc_y(CENTER_LOC as i32);
         let end_y = y_head - stem_len;
         if (up && end_y < center) || (!up && end_y > center) {
