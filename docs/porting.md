@@ -53,13 +53,28 @@ the Leipzig glyph boxes of `data/Leipzig.xml` (`smufl::metrics`, see
   staff and below the last, `spacingStaff` between staves, grown by the
   overflow of the staves' ink (`AdjustYPosFunctor`), systems at
   `spacingSystem`.
+- stems (`stems.rs`, `CalcStemFunctor` / `Note::CalcStemLenInThirdUnits`):
+  direction `y >= middle line → down` for a note, the extremes-inward
+  pairing of `CalcStemDirection` for a chord; the stem meets the outer
+  notehead at the glyph's `stemUpSE` / `stemDownNW` anchor (Leipzig has
+  them for black and half noteheads; `smufl::metrics::ANCHORS`), its x is
+  the anchor minus/plus half the stem width; length `STANDARD_STEMLENGTH`
+  7 units in thirds, shortened toward the staff edge (capped at 4 / 3
+  thirds for flagged notes), a chord adding its span; a stem ending short
+  of the middle line is extended to it; `AdjustFlagPlacement` keeps an
+  eighth's flag off the first ledger line (its notehead-overlap rule only
+  applies from the 32nd). The arithmetic is done in the reference's own
+  integers at unit 90 and font size 720, then scaled, so the truncations
+  match (a stem attaches 28 units above the notehead centre).
 
 Gate: `tests/golden_metrics_tests.rs` diffs every KeyInSight piece and
 generated exercise against the reference harness goldens
 (`../KeyInSight/tools/reference-harness/goldens`, rendered by the real
-Verovio) — system structure exact, staff tops ≤ 2 units, barlines and
-note x ≤ 65 units (1 staff space = 180) outside the listed known
-deviations, note y exact.
+Verovio) — system structure exact, staff tops ≤ 2 units, barlines ≤ 35
+and note / stem / dot x ≤ 45 units (1 staff space = 180), note y, stem
+y1 / y2 and dot y exact, flags exact, accidental x ≤ 45 — all outside the
+listed known deviations; tie endpoints are printed until step 9 of the
+parity plan lands.
 
 ## Verified against the C++ (6.2.1, `verovio-cpp-reference/`)
 

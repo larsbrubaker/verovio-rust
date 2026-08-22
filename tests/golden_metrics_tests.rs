@@ -21,7 +21,11 @@
 //! - staff tops per system (page 1): `STAFF_TOP_TOLERANCE`;
 //! - barline x per measure: `BARLINE_TOLERANCE`;
 //! - notehead x / y (joined by the goldens' onset index + slot; y relative
-//!   to the note's staff top): `NOTE_X_TOLERANCE` / `NOTE_Y_TOLERANCE`.
+//!   to the note's staff top): `NOTE_X_TOLERANCE` / `NOTE_Y_TOLERANCE`;
+//! - stem x / y1 / y2, accidental x, dot x / y, flag glyph of every note
+//!   (`STEM_X_TOLERANCE`, `STEM_Y_TOLERANCE`, `ACCID_X_TOLERANCE`,
+//!   `DOT_X_TOLERANCE`, `DOT_Y_TOLERANCE`, flags exact);
+//! - tie endpoints (printed; gated from step 9 of the parity plan).
 //!
 //! The tolerances gate every render except the ones in
 //! `KNOWN_DEVIATIONS`, whose remaining gap is owned by a later step of the
@@ -30,35 +34,51 @@
 //! are printed (`cargo test -- --nocapture`) — that print is the parity
 //! scoreboard the port tracks.
 
+#[path = "golden_metrics_tests/goldens.rs"]
+mod goldens;
+#[path = "golden_metrics_tests/rust_side.rs"]
+mod rust_side;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use verovio_rust::score::Score;
-use verovio_rust::{Breaks, ElementKind, Layout, LayoutOptions, Primitive, Toolkit};
+use verovio_rust::{Breaks, Layout, LayoutOptions, Toolkit};
 
-const STAFF_SPACE: f64 = 180.0;
-const PAGE_MARGIN: f64 = 500.0;
+use goldens::{read_golden, Golden, STAFF_SPACE};
+use rust_side::{golden_on_lists, note_events, rust_noteheads, rust_parts, rust_staff_tops, rust_ties};
+
+pub const PAGE_MARGIN: f64 = 500.0;
 const PAGE_WIDTH: f64 = 14000.0;
 
 /// Tolerances, in golden units (1 unit = 1/180 staff space), measured on
-/// the corpus after steps 5–6 (glyph metrics + engraving defaults) and
-/// tightened to what the data allows:
+/// the corpus after steps 5–7 (glyph metrics, engraving defaults, stems)
+/// and tightened to what the data allows:
 /// - staff tops: Verovio rounds to integer units, we do not → ≤ 2;
 /// - barlines and note x: the reference's integer arithmetic per
 ///   alignment accumulates to a few units over a measure; the remaining
 ///   tens of units are single collision rules not yet ported (notehead
-///   cut-outs, accidental vertical margins, stem lengths) → ≤ 45 (a
-///   quarter of a staff space);
-/// - note y relative to the staff top: exact → ≤ 1.
+///   cut-outs, accidental vertical margins) → ≤ 35 / ≤ 45 (a quarter of a
+///   staff space);
+/// - note y relative to the staff top: exact → ≤ 1;
+/// - stems: x rides on the note x (≤ 45), y1 / y2 are the reference's own
+///   integers → ≤ 1;
+/// - accidental x: ≤ 45 outside the chord pieces (stacking, step 8);
+/// - dots: x rides on the note x, y is the dot location rule → ≤ 1.
 const STAFF_TOP_TOLERANCE: f64 = 2.0;
-const BARLINE_TOLERANCE: f64 = 45.0;
+const BARLINE_TOLERANCE: f64 = 35.0;
 const NOTE_X_TOLERANCE: f64 = 45.0;
 const NOTE_Y_TOLERANCE: f64 = 1.0;
+const STEM_X_TOLERANCE: f64 = 45.0;
+const STEM_Y_TOLERANCE: f64 = 1.0;
+const ACCID_X_TOLERANCE: f64 = 45.0;
+const DOT_X_TOLERANCE: f64 = 45.0;
+const DOT_Y_TOLERANCE: f64 = 1.0;
 /// Distribution gates over *every* render, known deviations included.
-const MIN_NOTE_X_WITHIN_10: f64 = 0.90;
-const MIN_NOTE_X_WITHIN_45: f64 = 0.95;
-const MIN_BARLINE_WITHIN_45: f64 = 0.95;
+const MIN_NOTE_X_WITHIN_10: f64 = 0.97;
+const MIN_NOTE_X_WITHIN_45: f64 = 0.99;
+const MIN_BARLINE_WITHIN_45: f64 = 0.99;
 
 /// Renders whose worst deltas exceed the tolerances for a reason owned by
 /// a later step of the parity plan (name → why). They are compared and
@@ -67,281 +87,15 @@ const MIN_BARLINE_WITHIN_45: f64 = 0.95;
 const KNOWN_DEVIATIONS: &[(&str, &str)] = &[
     (
         "moonlight-opening",
-        "chords: notehead shifts for seconds and stacked accidentals (step 8) widen its columns; \
-         its last system then crosses the minLastJustification threshold; ties and long stems \
-         below the bass staff push its systems apart (steps 7, 9)",
+        "chords: notehead shifts for seconds and stacked accidentals (step 8); ties as floating          positioners in the staff overflow push its systems apart (step 9)",
     ),
-    (
-        "gen-s4-right-2m",
-        "stem length: Verovio extends the stems of far ledger-line notes to the middle line, so \
-         their flags clear the next note (step 7)",
-    ),
-    (
-        "gen-s4-both-2m",
-        "stem length of far ledger-line notes (step 7), as gen-s4-right-2m",
-    ),
-    (
-        "gen-s4-right-4m",
-        "stem length of far ledger-line notes (step 7), as gen-s4-right-2m",
-    ),
+    ("gymnopedie-1", "chords: stacked accidentals (step 8)"),
 ];
 
 fn is_known_deviation(name: &str) -> bool {
     KNOWN_DEVIATIONS.iter().any(|(known, _)| *known == name)
 }
 
-// ---------------------------------------------------------------------------
-// A minimal JSON reader for the layout goldens (numbers, strings, arrays,
-// objects, bools, null — nothing more is needed).
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-#[allow(dead_code)] // a complete little reader; the goldens use a subset
-enum Json {
-    Null,
-    Bool(bool),
-    Num(f64),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn get(&self, key: &str) -> &Json {
-        match self {
-            Json::Obj(fields) => fields
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v)
-                .unwrap_or_else(|| panic!("missing key {key}")),
-            _ => panic!("not an object when looking for {key}"),
-        }
-    }
-    fn num(&self) -> f64 {
-        match self {
-            Json::Num(n) => *n,
-            other => panic!("not a number: {other:?}"),
-        }
-    }
-    fn arr(&self) -> &[Json] {
-        match self {
-            Json::Arr(items) => items,
-            other => panic!("not an array: {other:?}"),
-        }
-    }
-}
-
-struct JsonReader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl JsonReader<'_> {
-    fn parse(text: &str) -> Json {
-        let mut reader = JsonReader { bytes: text.as_bytes(), pos: 0 };
-        let value = reader.value();
-        reader.ws();
-        assert_eq!(reader.pos, reader.bytes.len(), "trailing JSON");
-        value
-    }
-    fn ws(&mut self) {
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
-            self.pos += 1;
-        }
-    }
-    fn eat(&mut self, b: u8) {
-        self.ws();
-        assert_eq!(self.bytes[self.pos], b, "expected {} at {}", b as char, self.pos);
-        self.pos += 1;
-    }
-    fn value(&mut self) -> Json {
-        self.ws();
-        match self.bytes[self.pos] {
-            b'{' => {
-                self.pos += 1;
-                let mut fields = Vec::new();
-                self.ws();
-                if self.bytes[self.pos] == b'}' {
-                    self.pos += 1;
-                    return Json::Obj(fields);
-                }
-                loop {
-                    self.ws();
-                    let key = self.string();
-                    self.eat(b':');
-                    let value = self.value();
-                    fields.push((key, value));
-                    self.ws();
-                    if self.bytes[self.pos] == b',' {
-                        self.pos += 1;
-                    } else {
-                        self.eat(b'}');
-                        return Json::Obj(fields);
-                    }
-                }
-            }
-            b'[' => {
-                self.pos += 1;
-                let mut items = Vec::new();
-                self.ws();
-                if self.bytes[self.pos] == b']' {
-                    self.pos += 1;
-                    return Json::Arr(items);
-                }
-                loop {
-                    items.push(self.value());
-                    self.ws();
-                    if self.bytes[self.pos] == b',' {
-                        self.pos += 1;
-                    } else {
-                        self.eat(b']');
-                        return Json::Arr(items);
-                    }
-                }
-            }
-            b'"' => Json::Str(self.string()),
-            b't' => {
-                self.pos += 4;
-                Json::Bool(true)
-            }
-            b'f' => {
-                self.pos += 5;
-                Json::Bool(false)
-            }
-            b'n' => {
-                self.pos += 4;
-                Json::Null
-            }
-            _ => {
-                let start = self.pos;
-                while self.pos < self.bytes.len()
-                    && matches!(self.bytes[self.pos], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-                {
-                    self.pos += 1;
-                }
-                let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
-                Json::Num(text.parse().unwrap_or_else(|_| panic!("bad number {text}")))
-            }
-        }
-    }
-    fn string(&mut self) -> String {
-        self.eat(b'"');
-        let mut out = String::new();
-        while self.bytes[self.pos] != b'"' {
-            let b = self.bytes[self.pos];
-            if b == b'\\' {
-                self.pos += 1;
-                let e = self.bytes[self.pos];
-                out.push(match e {
-                    b'n' => '\n',
-                    b't' => '\t',
-                    other => other as char,
-                });
-            } else {
-                out.push(b as char);
-            }
-            self.pos += 1;
-        }
-        self.pos += 1;
-        out
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Goldens
-// ---------------------------------------------------------------------------
-
-struct GoldenSystem {
-    page: usize,
-    measure_count: usize,
-    first_measure: usize,
-    /// (top, bottom) per staff, page-local units.
-    staves: Vec<(f64, f64)>,
-    barline_x: Vec<f64>,
-}
-
-struct GoldenNote {
-    system: usize,
-    onset: usize,
-    slot: usize,
-    x: f64,
-    y: f64,
-    staff_top: f64,
-}
-
-struct Golden {
-    name: String,
-    mode: String,
-    system_count: usize,
-    measure_count: usize,
-    systems: Vec<GoldenSystem>,
-    notes: Vec<GoldenNote>,
-}
-
-fn read_golden(layout_path: &Path) -> Golden {
-    let file_name = layout_path.file_name().unwrap().to_str().unwrap();
-    let stem = file_name.trim_end_matches(".layout.json");
-    let (name, mode) = stem.rsplit_once('.').unwrap();
-    let json = JsonReader::parse(&fs::read_to_string(layout_path).unwrap());
-    assert!(
-        (json.get("units").get("staff_space").num() - STAFF_SPACE).abs() < 1e-9,
-        "{file_name}: unexpected staff space"
-    );
-    let systems = json
-        .get("systems")
-        .arr()
-        .iter()
-        .map(|s| GoldenSystem {
-            page: s.get("page").num() as usize,
-            measure_count: s.get("measure_count").num() as usize,
-            first_measure: s.get("first_measure").num() as usize,
-            staves: s
-                .get("staves")
-                .arr()
-                .iter()
-                .map(|st| (st.get("top").num(), st.get("bottom").num()))
-                .collect(),
-            barline_x: s.get("barline_x").arr().iter().map(Json::num).collect(),
-        })
-        .collect();
-
-    let csv_path = layout_path.with_file_name(format!("{stem}.elements.csv"));
-    let csv = fs::read_to_string(&csv_path).unwrap();
-    let mut lines = csv.lines();
-    let header: Vec<&str> = lines.next().unwrap().split(',').collect();
-    let col = |name: &str| header.iter().position(|h| *h == name).unwrap();
-    let (c_kind, c_system, c_onset, c_slot, c_x, c_y, c_top) = (
-        col("kind"),
-        col("system"),
-        col("onset"),
-        col("slot"),
-        col("x"),
-        col("y"),
-        col("staff_top"),
-    );
-    let notes = lines
-        .filter(|l| !l.is_empty())
-        .map(|l| l.split(',').collect::<Vec<_>>())
-        .filter(|f| f[c_kind] == "note")
-        .map(|f| GoldenNote {
-            system: f[c_system].parse().unwrap(),
-            onset: f[c_onset].parse().unwrap(),
-            slot: f[c_slot].parse().unwrap(),
-            x: f[c_x].parse().unwrap(),
-            y: f[c_y].parse().unwrap(),
-            staff_top: f[c_top].parse().unwrap(),
-        })
-        .collect();
-
-    Golden {
-        name: name.to_string(),
-        mode: mode.to_string(),
-        system_count: json.get("system_count").num() as usize,
-        measure_count: json.get("measure_count").num() as usize,
-        systems,
-        notes,
-    }
-}
 
 fn harness_dir() -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -392,83 +146,6 @@ fn options_for(mode: &str) -> LayoutOptions {
         },
         other => panic!("unknown golden mode {other}"),
     }
-}
-
-// ---------------------------------------------------------------------------
-// Rust-side extraction
-// ---------------------------------------------------------------------------
-
-/// Staff tops per system, page-local: staff 0 from `SystemInfo`, the rest
-/// from the clef glyphs (one per staff per system, in staff order).
-fn rust_staff_tops(layout: &Layout, staves: usize) -> Vec<Vec<f64>> {
-    let clefs: Vec<f64> = layout
-        .elements
-        .iter()
-        .filter(|e| e.kind == ElementKind::Clef)
-        .map(|e| match e.primitive {
-            Primitive::Glyph { ch, y, .. } => {
-                // G clef origin on the G line (3 spaces below the top), F
-                // clef on the F line (1 space below).
-                if ch == verovio_rust::smufl::G_CLEF {
-                    y - 3.0 * STAFF_SPACE
-                } else {
-                    y - STAFF_SPACE
-                }
-            }
-            _ => unreachable!(),
-        })
-        .collect();
-    assert_eq!(clefs.len(), staves * layout.systems.len());
-    clefs
-        .chunks(staves)
-        .map(|chunk| chunk.iter().map(|y| y - PAGE_MARGIN).collect())
-        .collect()
-}
-
-/// The goldens' `on` lists: every note of every onset moment, document
-/// order (treble voice then bass), tie continuations included — Verovio's
-/// timemap (as the harness extracts it) turns a tie-stop note on at its
-/// own onset, where the toolkit's `Layout::timemap` folds continuations
-/// into the tie start. Built from the score so the join key matches the
-/// harness: `(onset index, slot)`.
-fn golden_on_lists(score: &Score) -> Vec<Vec<(String, usize)>> {
-    use std::collections::BTreeMap;
-    let mut moments: BTreeMap<i32, Vec<(String, usize)>> = BTreeMap::new();
-    for measure in &score.measures {
-        for (voice_index, voice) in measure.voices.iter().enumerate() {
-            for event in voice {
-                if event.is_rest() {
-                    continue;
-                }
-                let slot = moments.entry(event.onset_units).or_default();
-                for note in &event.notes {
-                    slot.push((note.id.clone(), voice_index));
-                }
-            }
-        }
-    }
-    // Treble voice first, then bass, within a moment.
-    moments
-        .into_values()
-        .map(|mut ids| {
-            ids.sort_by_key(|(_, voice)| *voice);
-            ids
-        })
-        .collect()
-}
-
-/// Notehead origin per note id.
-fn rust_noteheads(layout: &Layout) -> HashMap<&str, (f64, f64)> {
-    let mut heads = HashMap::new();
-    for e in &layout.elements {
-        if e.kind != ElementKind::Notehead {
-            continue;
-        }
-        if let (Some(id), Primitive::Glyph { x, y, .. }) = (&e.id, &e.primitive) {
-            heads.entry(id.as_str()).or_insert((*x - PAGE_MARGIN, *y - PAGE_MARGIN));
-        }
-    }
-    heads
 }
 
 /// One category of the scoreboard: every delta, with the worst cases
@@ -535,6 +212,18 @@ struct Scoreboard {
     barline: Deltas,
     note_x: Deltas,
     note_y: Deltas,
+    stem_x: Deltas,
+    stem_y: Deltas,
+    stem_missing: usize,
+    accid_x: Deltas,
+    accid_missing: usize,
+    dot_x: Deltas,
+    dot_y: Deltas,
+    dot_missing: usize,
+    flag_mismatch: usize,
+    tie_start: Deltas,
+    tie_end: Deltas,
+    tie_missing: usize,
     notes_missing: usize,
 }
 
@@ -585,6 +274,8 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
 
     // Notes, joined by (onset, slot) through the timemap.
     let heads = rust_noteheads(layout);
+    let parts = rust_parts(layout);
+    let events = note_events(score);
     for note in &golden.notes {
         let Some(entry) = on_lists.get(note.onset) else {
             board.notes_missing += 1;
@@ -607,6 +298,93 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
         let (ry, gy) = (y - rust_staff_top, note.y - note.staff_top);
         board.note_y.note(gated, (ry - gy).abs(), || {
             format!("{tag} {id} (onset {} slot {}): y rust {ry} vs verovio {gy}", note.onset, note.slot)
+        });
+
+        // The note's parts. Stems and flags hang off the event's first note.
+        let (first_id, _, _) = events[id.as_str()];
+        let own = parts.get(id.as_str());
+        let first = parts.get(first_id);
+        let rel = |v: f64| v - rust_staff_top;
+        let grel = |v: f64| v - note.staff_top;
+        match (note.stem, first.and_then(|p| p.stem)) {
+            (Some((gx, gy1, gy2)), Some((rx, ry1, ry2))) => {
+                board.stem_x.note(gated, (rx - gx).abs(), || {
+                    format!("{tag} {id}: stem x rust {rx} vs verovio {gx}")
+                });
+                board.stem_y.note(gated, (rel(ry1) - grel(gy1)).abs(), || {
+                    format!("{tag} {id}: stem y1 rust {} vs verovio {}", rel(ry1), grel(gy1))
+                });
+                board.stem_y.note(gated, (rel(ry2) - grel(gy2)).abs(), || {
+                    format!("{tag} {id}: stem y2 rust {} vs verovio {}", rel(ry2), grel(gy2))
+                });
+            }
+            (None, None) => {}
+            _ => board.stem_missing += 1,
+        }
+        match (note.accid_x, own.and_then(|p| p.accid_x)) {
+            (Some(gx), Some(rx)) => board.accid_x.note(gated, (rx - gx).abs(), || {
+                format!("{tag} {id}: accidental x rust {rx} vs verovio {gx}")
+            }),
+            (None, None) => {}
+            _ => board.accid_missing += 1,
+        }
+        // Verovio draws a chord's dots as one element of the chord (the
+        // harness records none per chord note); this port draws each
+        // note's dot with the note's id, so chord dots are not compared.
+        let in_chord = events.values().filter(|(f, _, _)| *f == first_id).count() > 1;
+        match (note.dot, own.and_then(|p| p.dot)) {
+            (Some((gx, gy)), Some((rx, ry))) => {
+                board.dot_x.note(gated, (rx - gx).abs(), || {
+                    format!("{tag} {id}: dot x rust {rx} vs verovio {gx}")
+                });
+                board.dot_y.note(gated, (rel(ry) - grel(gy)).abs(), || {
+                    format!("{tag} {id}: dot y rust {} vs verovio {}", rel(ry), grel(gy))
+                });
+            }
+            (None, None) => {}
+            (None, Some(_)) if in_chord => {}
+            _ => board.dot_missing += 1,
+        }
+        if note.flag != first.and_then(|p| p.flag) {
+            board.flag_mismatch += 1;
+        }
+    }
+
+    // Ties: a golden tie joins to the Rust tie of the same system and
+    // start measure whose start point is nearest; its spanning half (same
+    // golden id) to that Rust tie's second primitive.
+    let ties = rust_ties(layout);
+    let mut matched: HashMap<&str, &str> = HashMap::new(); // golden tie id -> note id
+    for tie in &golden.ties {
+        let rust = if tie.span {
+            matched
+                .get(tie.id.as_str())
+                .and_then(|id| ties.get(id).and_then(|t| t.get(1)).map(|t| (*id, *t)))
+        } else {
+            ties.iter()
+                .filter_map(|(id, halves)| {
+                    let (_, measure, _) = events[id];
+                    let system = layout.systems.iter().position(|s| s.measures.contains(&measure))?;
+                    (measure as i64 == tie.measure && system == tie.system).then_some((*id, halves[0]))
+                })
+                .min_by(|a, b| {
+                    let d = |t: &(f64, f64, f64, f64)| (t.0 - tie.x1).abs() + (t.1 - tie.y1).abs();
+                    d(&a.1).partial_cmp(&d(&b.1)).unwrap()
+                })
+                .inspect(|(id, _)| {
+                    matched.insert(tie.id.as_str(), id);
+                })
+        };
+        let Some((id, (x1, y1, x2, y2))) = rust else {
+            board.tie_missing += 1;
+            continue;
+        };
+        let kind = if tie.span { "tie-span" } else { "tie" };
+        board.tie_start.note(gated, (x1 - tie.x1).abs().max((y1 - tie.y1).abs()), || {
+            format!("{tag} {kind} {id}: start rust ({x1}, {y1}) vs verovio ({}, {})", tie.x1, tie.y1)
+        });
+        board.tie_end.note(gated, (x2 - tie.x2).abs().max((y2 - tie.y2).abs()), || {
+            format!("{tag} {kind} {id}: end rust ({x2}, {y2}) vs verovio ({}, {})", tie.x2, tie.y2)
         });
     }
 }
@@ -661,6 +439,18 @@ fn layout_matches_the_verovio_goldens() {
     board.barline.report("barline x");
     board.note_x.report("note x");
     board.note_y.report("note y (relative to staff top)");
+    board.stem_x.report("stem x");
+    board.stem_y.report("stem y1/y2 (relative to staff top)");
+    eprintln!("  stems present on one side only: {}", board.stem_missing);
+    board.accid_x.report("accidental x");
+    eprintln!("  accidentals drawn on one side only: {}", board.accid_missing);
+    board.dot_x.report("dot x");
+    board.dot_y.report("dot y (relative to staff top)");
+    eprintln!("  dots drawn on one side only: {}", board.dot_missing);
+    eprintln!("  flag mismatches: {}", board.flag_mismatch);
+    board.tie_start.report("tie start (max of |dx|, |dy|)");
+    board.tie_end.report("tie end (max of |dx|, |dy|)");
+    eprintln!("  ties unmatched: {}", board.tie_missing);
     eprintln!("  notes unmatched by (onset, slot): {}", board.notes_missing);
     for (name, why) in KNOWN_DEVIATIONS {
         eprintln!("  known deviation: {name} — {why}");
@@ -686,6 +476,15 @@ fn layout_matches_the_verovio_goldens() {
     );
     assert!(board.note_x.max_gated() <= NOTE_X_TOLERANCE, "note x: {:?}", board.note_x.worst);
     assert!(board.note_y.max_gated() <= NOTE_Y_TOLERANCE, "note y: {:?}", board.note_y.worst);
+    assert!(board.stem_x.max_gated() <= STEM_X_TOLERANCE, "stem x: {:?}", board.stem_x.worst);
+    assert!(board.stem_y.max_gated() <= STEM_Y_TOLERANCE, "stem y: {:?}", board.stem_y.worst);
+    assert_eq!(board.stem_missing, 0, "every note has a stem on both sides or neither");
+    assert_eq!(board.flag_mismatch, 0, "flag glyphs match");
+    assert!(board.accid_x.max_gated() <= ACCID_X_TOLERANCE, "accidental x: {:?}", board.accid_x.worst);
+    assert_eq!(board.accid_missing, 0, "accidentals are drawn on both sides or neither");
+    assert!(board.dot_x.max_gated() <= DOT_X_TOLERANCE, "dot x: {:?}", board.dot_x.worst);
+    assert!(board.dot_y.max_gated() <= DOT_Y_TOLERANCE, "dot y: {:?}", board.dot_y.worst);
+    assert_eq!(board.dot_missing, 0, "dots are drawn on both sides or neither (single notes)");
     assert!(
         board.note_x.within(10.0) >= MIN_NOTE_X_WITHIN_10,
         "only {:.1}% of notes within 10 units",

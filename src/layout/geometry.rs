@@ -187,7 +187,6 @@ impl Engraver<'_> {
     /// column x.
     pub(super) fn event_geometry<'e>(&self, event: &'e Event, staff_index: usize) -> EventGeometry<'e> {
         let staff = &self.staves[staff_index];
-        let staff_middle = staff.middle();
         let head = Self::notehead_char(event.duration);
         let head_w = self.glyph_width(head);
 
@@ -219,34 +218,20 @@ impl Engraver<'_> {
             })
             .collect();
 
-        // Stem direction from the note farthest from the middle line
-        // (Verovio `src/note.cpp::CalcStemDirection`); whole notes have no
-        // stem.
+        // Stem direction, attachment and length per `CalcStemFunctor`
+        // (`stems.rs`); whole notes have no stem (`VisitStem`, 351–358:
+        // `m_dur < DURATION_2` → length 0, virtual).
         let (stem, flag) = if event.duration.base_units < 8 {
-            let farthest = heads
-                .iter()
-                .map(|h| h.y)
-                .max_by(|a, b| {
-                    (a - staff_middle)
-                        .abs()
-                        .partial_cmp(&(b - staff_middle).abs())
-                        .unwrap()
-                })
-                .unwrap_or(staff_middle);
-            let up = farthest > staff_middle;
-            let top_y = heads.iter().map(|h| h.y).fold(f64::INFINITY, f64::min);
-            let bottom_y = heads.iter().map(|h| h.y).fold(f64::NEG_INFINITY, f64::max);
-            // v0: fixed stem length (Verovio's `CalcStemLen` rules are a
-            // later step).
-            let stem_len = 3.5 * self.sp;
-            let thickness = self.stem_thickness();
-            let stem = if up {
-                StemGeometry { x: head_w - thickness / 2.0, y_head: bottom_y, y_tip: top_y - stem_len }
-            } else {
-                StemGeometry { x: thickness / 2.0, y_head: top_y, y_tip: bottom_y + stem_len }
+            let mut locs: Vec<i32> = event.notes.iter().map(|n| staff.loc(n.pitch)).collect();
+            locs.sort_unstable();
+            let flagged = event.duration.base_units == 1;
+            let plan = self.stem_plan(&locs, head, flagged);
+            let stem = StemGeometry {
+                x: self.ref_px(plan.x),
+                y_head: staff.top - self.ref_px(plan.y_head),
+                y_tip: staff.top - self.ref_px(plan.y_tip),
             };
-            let flag = (event.duration.base_units == 1)
-                .then_some(if up { smufl::FLAG_8TH_UP } else { smufl::FLAG_8TH_DOWN });
+            let flag = flagged.then_some(if plan.up { smufl::FLAG_8TH_UP } else { smufl::FLAG_8TH_DOWN });
             (Some(stem), flag)
         } else {
             (None, None)

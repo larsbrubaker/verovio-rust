@@ -13,8 +13,9 @@
 //! (brace, clefs, signatures), [`vertical`] spaces the staves,
 //! [`geometry`] places the parts of an event and their ink boxes,
 //! [`spacing`] places the onset columns of a measure, [`justify`]
-//! stretches them to the system width, [`elements`] engraves notes/rests,
-//! [`ties`] resolves and draws ties over the finished systems.
+//! stretches them to the system width, [`stems`] lengths and directs
+//! stems, [`elements`] engraves notes/rests, [`ties`] resolves and draws
+//! ties over the finished systems.
 
 mod defaults;
 mod elements;
@@ -23,6 +24,7 @@ mod geometry;
 mod justify;
 mod scoredef;
 mod spacing;
+mod stems;
 mod ties;
 mod vertical;
 
@@ -211,26 +213,32 @@ impl StaffGeometry {
         self.line_y(2)
     }
 
-    /// y of a pitch: half a space per diatonic step from the bottom line's
-    /// reference pitch (treble bottom line = E4, bass = G2 — see
-    /// Verovio `src/clef.cpp` line positions).
-    pub(crate) fn note_y(&self, pitch: Pitch) -> f64 {
+    /// Verovio's staff location of a pitch (`Note::GetDrawingLoc`): half
+    /// spaces from the bottom line, 0 = bottom line, 8 = top line, from the
+    /// clef's bottom-line reference pitch (treble bottom line = E4, bass =
+    /// G2 — see Verovio `src/clef.cpp` line positions).
+    pub(crate) fn loc(&self, pitch: Pitch) -> i32 {
         let bottom_ref = match self.clef {
             Clef::Treble => Pitch { step: 2, alter: 0, octave: 4 }, // E4
             Clef::Bass => Pitch { step: 4, alter: 0, octave: 2 },   // G2
         };
-        let steps = pitch.diatonic_index() - bottom_ref.diatonic_index();
-        self.bottom() - steps as f64 * self.space * 0.5
+        pitch.diatonic_index() - bottom_ref.diatonic_index()
+    }
+
+    /// y of a staff location (`loc`, see [`Self::loc`]).
+    pub(crate) fn loc_y(&self, loc: i32) -> f64 {
+        self.bottom() - loc as f64 * self.space * 0.5
+    }
+
+    /// y of a pitch: half a space per diatonic step from the bottom line.
+    pub(crate) fn note_y(&self, pitch: Pitch) -> f64 {
+        self.loc_y(self.loc(pitch))
     }
 
     /// Whether a pitch sits on a staff (or ledger) line rather than in a
-    /// space — Verovio's even `loc` (bottom line = 0, half-space steps).
+    /// space — Verovio's even `loc`.
     pub(crate) fn on_line(&self, pitch: Pitch) -> bool {
-        let bottom_ref = match self.clef {
-            Clef::Treble => Pitch { step: 2, alter: 0, octave: 4 },
-            Clef::Bass => Pitch { step: 4, alter: 0, octave: 2 },
-        };
-        (pitch.diatonic_index() - bottom_ref.diatonic_index()) % 2 == 0
+        self.loc(pitch) % 2 == 0
     }
 }
 

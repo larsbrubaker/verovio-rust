@@ -99,6 +99,88 @@ pub fn glyph_metrics(ch: char) -> Option<GlyphMetrics> {
     TABLE.iter().find(|(c, _)| *c == ch).map(|(_, m)| *m)
 }
 
+/// The SMuFL anchors of a glyph, in **staff spaces** relative to the
+/// glyph origin (y-up) — the `<a n=… x=… y=…/>` children of
+/// `data/Leipzig.xml`, which `Glyph::SetAnchor` (`src/glyph.cpp` 111–141)
+/// stores as `x * unitsPerEm / 4` font units. Stem anchors place the stem
+/// on a notehead (`Note::GetStemUpSE` / `GetStemDownNW`, `src/note.cpp`
+/// 494–557); the cut-out anchors carve the corners off a glyph's box for
+/// collision tests (`BoundingBox::GetRectangles`, `src/boundingbox.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GlyphAnchors {
+    pub stem_up_se: Option<(f64, f64)>,
+    pub stem_down_nw: Option<(f64, f64)>,
+    pub cut_out_nw: Option<(f64, f64)>,
+    pub cut_out_ne: Option<(f64, f64)>,
+    pub cut_out_sw: Option<(f64, f64)>,
+    pub cut_out_se: Option<(f64, f64)>,
+}
+
+const NO_ANCHORS: GlyphAnchors = GlyphAnchors {
+    stem_up_se: None,
+    stem_down_nw: None,
+    cut_out_nw: None,
+    cut_out_ne: None,
+    cut_out_sw: None,
+    cut_out_se: None,
+};
+
+/// The anchors of the subset glyphs that carry any (`data/Leipzig.xml`,
+/// same line numbers as [`TABLE`]); every other glyph has none.
+pub const ANCHORS: &[(char, GlyphAnchors)] = &[
+    (
+        NOTEHEAD_HALF, // 3–8
+        GlyphAnchors {
+            cut_out_nw: Some((0.14, 0.24)),
+            cut_out_se: Some((1.08, -0.24)),
+            stem_down_nw: Some((0.0, -0.14)),
+            stem_up_se: Some((1.26, 0.16)),
+            ..NO_ANCHORS
+        },
+    ),
+    (
+        NOTEHEAD_WHOLE, // 19–22
+        GlyphAnchors {
+            cut_out_nw: Some((0.06, 0.24)),
+            cut_out_se: Some((1.57, -0.23)),
+            ..NO_ANCHORS
+        },
+    ),
+    (
+        NOTEHEAD_BLACK, // 23–28
+        GlyphAnchors {
+            cut_out_nw: Some((0.14, 0.24)),
+            cut_out_se: Some((1.09, -0.24)),
+            stem_down_nw: Some((0.0, -0.16)),
+            stem_up_se: Some((1.26, 0.16)),
+            ..NO_ANCHORS
+        },
+    ),
+    (
+        ACCIDENTAL_SHARP, // 41–46
+        GlyphAnchors {
+            cut_out_ne: Some((0.62, 0.84)),
+            cut_out_nw: Some((0.16, 0.64)),
+            cut_out_se: Some((0.62, -0.64)),
+            cut_out_sw: Some((0.16, -0.82)),
+            ..NO_ANCHORS
+        },
+    ),
+    (
+        ACCIDENTAL_NATURAL, // 47–50
+        GlyphAnchors { cut_out_ne: Some((0.08, 0.74)), cut_out_sw: Some((0.55, -0.76)), ..NO_ANCHORS },
+    ),
+    (
+        ACCIDENTAL_FLAT, // 51–54
+        GlyphAnchors { cut_out_ne: Some((0.1, 0.56)), cut_out_se: Some((0.43, -0.34)), ..NO_ANCHORS },
+    ),
+];
+
+/// The anchors of a glyph (none for glyphs without any).
+pub fn glyph_anchors(ch: char) -> GlyphAnchors {
+    ANCHORS.iter().find(|(c, _)| *c == ch).map_or(NO_ANCHORS, |(_, a)| *a)
+}
+
 /// A glyph's box at a concrete staff space, in layout px: `left`/`right`
 /// are x offsets from the origin, `above`/`below` the extents above and
 /// below the baseline (both positive, y-up sense), `advance` the advance.
