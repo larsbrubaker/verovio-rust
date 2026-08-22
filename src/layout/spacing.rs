@@ -140,14 +140,16 @@ impl Engraver<'_> {
         // (the barline alignment does not nest, so `selfLeft` is the box's
         // left minus its margin, 336–340): a notehead lands two units in,
         // an accidental one unit plus its glyph further.
-        let first_reach = columns.first().map_or(0.0, |c| {
-            c.per_staff
+        // A measure without events has no column: only the trailing gap.
+        if let Some(first) = columns.first() {
+            let first_reach = first
+                .per_staff
                 .iter()
                 .flatten()
                 .map(|b| self.left_margin(b.kind) - b.left)
-                .fold(0.0, f64::max)
-        });
-        segments.push(Segment { base: self.units(d.right_margin_left_bar_line) + first_reach });
+                .fold(0.0, f64::max);
+            segments.push(Segment { base: self.units(d.right_margin_left_bar_line) + first_reach });
+        }
         for i in 1..onsets.len() {
             let delta_units = onsets[i] - onsets[i - 1];
             let by_duration = self.duration_space(delta_units) * self.estimated_ratio;
@@ -206,7 +208,8 @@ pub(super) struct MeasureSpacing {
     /// Distinct onsets, ascending.
     pub(super) onsets: Vec<i32>,
     /// `onsets.len() + 1` segments: leading gap, inter-column advances,
-    /// trailing gap to the right barline.
+    /// trailing gap to the right barline (a measure without events has
+    /// the trailing gap only).
     pub(super) segments: Vec<Segment>,
 }
 
@@ -227,5 +230,33 @@ impl MeasureSpacing {
         }
         x += self.segments.last().map_or(0.0, |s| s.advance(scale));
         (column_x, x)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::layout::engraver::Engraver;
+    use crate::layout::LayoutOptions;
+    use crate::score::{Clef, Measure, Score};
+
+    /// A measure without events has a single segment, so its width and the
+    /// advance `columns` makes agree (the leading gap belongs to a first
+    /// column, which it has none of).
+    #[test]
+    fn empty_measure_width_matches_its_column_advance() {
+        let score = Score {
+            staves: 1,
+            clef: Clef::Treble,
+            fifths: 0,
+            beats_per_measure: 4,
+            measures: vec![Measure::default()],
+            title: None,
+        };
+        let engraver = Engraver::new(&score, &LayoutOptions::default());
+        let spacing = engraver.measure_spacing(&score.measures[0]);
+        assert_eq!(spacing.segments.len(), 1);
+        let (columns, right) = spacing.columns(100.0, 1.0);
+        assert!(columns.is_empty());
+        assert!((right - 100.0 - spacing.width()).abs() < 1e-9, "{right} vs {}", spacing.width());
     }
 }

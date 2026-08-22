@@ -49,6 +49,10 @@ the Leipzig glyph boxes of `data/Leipzig.xml` (`smufl::metrics`, see
 - cast-off (`engraver.rs`): on the un-cast-off content, so only the first
   system's budget includes its opening furniture; `m_currentScoreDefWidth`
   is zero in 6.2.1 for MusicXML input (read from the fresh target page).
+  A `system_width` smaller than the margins plus the opening furniture
+  makes the justification target negative and the columns advance
+  backwards — Verovio does the same (no clamp in `JustifyXFunctor`);
+  callers pass a page that fits its furniture.
 - vertical spacing (`vertical.rs`): half `spacingStaff` above the first
   staff and below the last, `spacingStaff` between staves, grown by the
   overflow of the staves' ink (`AdjustYPosFunctor`), systems at
@@ -70,7 +74,8 @@ the Leipzig glyph boxes of `data/Leipzig.xml` (`smufl::metrics`, see
 Gate: `tests/golden_metrics_tests.rs` diffs every KeyInSight piece and
 generated exercise against the reference harness goldens
 (`../KeyInSight/tools/reference-harness/goldens`, rendered by the real
-Verovio) — system structure exact, staff tops ≤ 2 units, barlines ≤ 35
+Verovio; absent goldens skip the test unless `VEROVIO_GOLDENS_REQUIRED=1`)
+— system structure exact, staff tops ≤ 2 units, barlines ≤ 35
 and note / stem / dot x ≤ 45 units (1 staff space = 180), note y, stem
 y1 / y2 and dot y exact, flags exact, accidental x ≤ 45 — all outside the
 listed known deviations; tie endpoints are printed until step 9 of the

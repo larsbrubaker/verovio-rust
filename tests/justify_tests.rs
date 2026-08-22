@@ -446,10 +446,10 @@ fn compression_scales_linearly_like_verovio() {
 /// * first column `rightMarginLeftBarLine` + `leftMarginNote` = 10 past
 ///   it → note-0 at 113.24;
 /// * dotted quarter → eighth: the duration law gives floor(pow(3/8·1024,
-///   0.6)·2.5) = 89 px at unit 9 → 49.44 px at unit 5; the ink needs
+///   0.6)·2.5) = 88 px at unit 9 → 48.89 px at unit 5; the ink needs
 ///   dot right (12.56 + 5 + 2) + `leftMarginAccid` 5 + sharp 7.88 +
-///   `rightMarginAccid` 2.5 = 34.94 → 49.44 wins: note-1 at 162.68 −
-///   … (note-1's box is the sharp: 162.12 is its notehead x) etc.
+///   `rightMarginAccid` 2.5 = 34.94 → 48.89 wins: note-1's notehead at
+///   113.24 + 48.89 = 162.12 (its sharp hangs left of that) etc.
 ///
 /// The remaining numbers follow the same rules (`spacing.rs`,
 /// `scoredef.rs`); they are pinned so any drift in the engraving

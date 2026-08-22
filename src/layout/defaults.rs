@@ -93,8 +93,9 @@ pub struct EngravingDefaults {
     /// `2 * radius`; `View::DrawDots`, `src/view_element.cpp` 874: `+ unit`).
     pub dot_radius: f64,
     /// Gap between a rest and its dot: `CalcDotsFunctor::VisitRest`
-    /// (`src/calcdotsfunctor.cpp`) places the dot 2.5 units right of the
-    /// rest's x, never less than the rest glyph width.
+    /// (`src/calcdotsfunctor.cpp` 164–169) places the dot 2.5 units right
+    /// of the rest's x for whole and half rests, and the rest glyph's
+    /// width for shorter rests.
     pub rest_dot_offset: f64,
 }
 

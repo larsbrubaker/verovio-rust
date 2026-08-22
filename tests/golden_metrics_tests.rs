@@ -8,7 +8,9 @@
 //! The goldens live in the sibling KeyInSight checkout
 //! (`../KeyInSight/tools/reference-harness`); when that checkout or the
 //! goldens are missing the test prints why and passes (it cannot gate
-//! what it cannot see), so the skip is loud on purpose.
+//! what it cannot see), so the skip is loud on purpose — unless
+//! `VEROVIO_GOLDENS_REQUIRED=1` is set, which turns the skip into a
+//! failure (for a CI that checks out both repositories).
 //!
 //! Units: the goldens are in Verovio SVG viewBox units with one staff
 //! space = 180 units and a 500-unit page margin; this test lays out with
@@ -389,12 +391,18 @@ fn compare(golden: &Golden, layout: &Layout, score: &Score, board: &mut Scoreboa
     }
 }
 
+/// Skip (pass) with a message, unless `VEROVIO_GOLDENS_REQUIRED=1` makes
+/// the absence of goldens a failure.
+fn skip(why: &str) {
+    let required = std::env::var("VEROVIO_GOLDENS_REQUIRED").is_ok_and(|v| v == "1");
+    assert!(!required, "VEROVIO_GOLDENS_REQUIRED=1 but {why}");
+    eprintln!("SKIP golden_metrics_tests: {why}");
+}
+
 #[test]
 fn layout_matches_the_verovio_goldens() {
     let Some(harness) = harness_dir() else {
-        eprintln!(
-            "SKIP golden_metrics_tests: no reference harness goldens at ../KeyInSight/tools/reference-harness/goldens"
-        );
+        skip("no reference harness goldens at ../KeyInSight/tools/reference-harness/goldens");
         return;
     };
     let mut layouts: Vec<PathBuf> = fs::read_dir(harness.join("goldens"))
@@ -404,7 +412,7 @@ fn layout_matches_the_verovio_goldens() {
         .collect();
     layouts.sort();
     if layouts.is_empty() {
-        eprintln!("SKIP golden_metrics_tests: the goldens directory is empty");
+        skip("the goldens directory is empty");
         return;
     }
 
