@@ -13,7 +13,7 @@ name = "verovio_rust"
 crate-type = ["rlib"]
 
 [dependencies]
-agg-gui = "0.4"
+agg-gui = "0.5"
 quick-xml = "0.36"
 
 # ---------------------------------------------------------------------------
@@ -23,6 +23,9 @@ quick-xml = "0.36"
 # ---------------------------------------------------------------------------
 [patch.crates-io]
 agg-gui = { path = "../agg-gui/agg-gui" }
+
+[profile.dev]
+opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
