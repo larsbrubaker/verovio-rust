@@ -34,7 +34,10 @@ for the supported subset and the porting rules.
 ## Building
 
 ```powershell
-# agg-gui is path-patched to a sibling checkout
+# agg-gui is path-patched to a sibling checkout, and takes agg-rust and
+# tess2-rust from the checkouts next to it
 git clone https://github.com/larsbrubaker/agg-gui.git ../agg-gui
+git clone https://github.com/larsbrubaker/agg-rust.git ../agg-rust
+git clone https://github.com/larsbrubaker/tess2-rust.git ../tess2-rust
 cargo test
 ```

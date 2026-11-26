@@ -257,7 +257,9 @@ fn renders_through_software_gfx_ctx() {
     // Ink landed: some pixels are no longer white.
     let inked = framebuffer
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
         .count();
     assert!(

@@ -2,7 +2,7 @@
 name = "verovio-rust"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.88"
 authors = ["Lars Brubaker <larsbrubaker@matterhackers.com>"]
 license = "LGPL-3.0-or-later"
 repository = "https://github.com/larsbrubaker/verovio-rust"
@@ -13,7 +13,7 @@ name = "verovio_rust"
 crate-type = ["rlib"]
 
 [dependencies]
-agg-gui = "0.5.1"
+agg-gui = "0.6.0"
 quick-xml = "0.36"
 
 # ---------------------------------------------------------------------------
