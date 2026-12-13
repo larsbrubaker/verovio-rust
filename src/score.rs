@@ -6,37 +6,41 @@
 //! engraving must never respell (`src/note.cpp` renders what the encoding
 //! says; only the accidental *glyph* is key-signature dependent).
 
-/// Duration of one event, in eighth-note units (1 = eighth … 8 = whole).
-/// Dotted values carry the dot separately so the glyph choice stays simple.
+/// Written base, dot and triplet ratio on a 12-unit quarter grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Duration {
-    /// Base type in eighth units: 1 = eighth, 2 = quarter, 4 = half, 8 = whole.
     pub base_units: i32,
     pub dotted: bool,
+    pub triplet: bool,
 }
 
 impl Duration {
-    /// Total length in eighth units (dot adds half the base).
+    pub const UNITS_PER_QUARTER: i32 = 12;
+
     pub fn total_units(self) -> i32 {
-        if self.dotted {
-            self.base_units + self.base_units / 2
+        if self.triplet {
+            self.base_units * 2 / 3
+        } else if self.dotted {
+            self.base_units * 3 / 2
         } else {
             self.base_units
         }
     }
 
-    /// Classify a raw eighth-unit length into base + dot, if representable
-    /// in the subset (eighth … whole incl. dotted quarter/half).
     pub fn from_units(units: i32) -> Option<Duration> {
-        match units {
-            1 => Some(Duration { base_units: 1, dotted: false }),
-            2 => Some(Duration { base_units: 2, dotted: false }),
-            3 => Some(Duration { base_units: 2, dotted: true }),
-            4 => Some(Duration { base_units: 4, dotted: false }),
-            6 => Some(Duration { base_units: 4, dotted: true }),
-            8 => Some(Duration { base_units: 8, dotted: false }),
-            _ => None,
-        }
+        let triplet = matches!(units, 2 | 4 | 8);
+        let dotted = matches!(units, 9 | 18 | 36);
+        let base_units = match units {
+            2 | 4 | 8 => units * 3 / 2,
+            9 | 18 | 36 => units * 2 / 3,
+            3 | 6 | 12 | 24 | 48 => units,
+            _ => return None,
+        };
+        Some(Duration {
+            base_units,
+            dotted,
+            triplet,
+        })
     }
 }
 
@@ -82,7 +86,7 @@ pub struct Note {
 /// One rhythmic moment in a voice: a rest, a note, or a chord.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    /// Onset in eighth units from the start of the score.
+    /// Onset in grid units from the start of the score.
     pub onset_units: i32,
     pub duration: Duration,
     /// Empty = rest.

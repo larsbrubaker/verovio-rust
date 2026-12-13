@@ -7,7 +7,7 @@
 //! No beaming: Verovio builds beams only from encoded `<beam>` elements
 //! (`src/iomusxml.cpp` `ReadMusicXmlBeamStart`, see `docs/porting.md`
 //! fact 1), so `<beam>`-less input — the whole v0 subset — engraves every
-//! eighth as a flagged note. `<beam>` import is a roadmap item.
+//! eighth or sixteenth as a flagged note. `<beam>` import is a roadmap item.
 
 use std::collections::HashMap;
 
@@ -50,12 +50,72 @@ impl Engraver<'_> {
     }
 
     fn draw_voice(&mut self, voice: &[Event], staff_index: usize, column_x: &HashMap<i32, f64>) {
-        for event in voice {
+        let mut run_start = 0;
+        let mut units = 0;
+        let mut first_element = 0;
+        for (i, event) in voice.iter().enumerate() {
+            if event.duration.triplet && units == 0 {
+                run_start = i;
+                first_element = self.out.elements.len();
+            }
             let x = column_x[&event.onset_units];
             if event.is_rest() {
                 self.draw_rest(event, staff_index, x);
             } else {
                 self.draw_event(event, staff_index, x);
+            }
+            if event.duration.triplet {
+                units += event.duration.total_units();
+                if units % 6 == 0 || !voice.get(i + 1).is_some_and(|e| e.duration.triplet) {
+                    let top = self.out.elements[first_element..]
+                        .iter()
+                        .map(|e| e.bounds.1)
+                        .fold(self.staves[staff_index].top, f64::min);
+                    let left = column_x[&voice[run_start].onset_units];
+                    self.draw_triplet(left, x + self.glyph_width(smufl::NOTEHEAD_BLACK), top);
+                    units = 0;
+                }
+            }
+        }
+    }
+
+    /// Keep brackets clear of high notes, stems and flags. Their bounds
+    /// participate in the same vertical collision pass as the staff.
+    fn draw_triplet(&mut self, left: f64, right: f64, top: f64) {
+        let mid = (left + right) / 2.0;
+        let y = top - 1.25 * self.sp;
+        let width = self.glyph_width(smufl::TUPLET_3);
+        self.glyph(
+            ElementKind::Tuplet,
+            None,
+            smufl::TUPLET_3,
+            mid - width / 2.0,
+            y + 0.65 * self.sp,
+        );
+        let gap = width / 2.0 + 0.3 * self.sp;
+        let thickness = self.stem_thickness() * 0.8;
+        if mid - gap <= left {
+            return;
+        }
+        for (edge, end) in [(left, mid - gap), (right, mid + gap)] {
+            for (x2, y2) in [(end, y), (edge, y + self.sp * 0.5)] {
+                self.push(
+                    ElementKind::Tuplet,
+                    None,
+                    Primitive::Line {
+                        x1: edge,
+                        y1: y,
+                        x2,
+                        y2,
+                        thickness,
+                    },
+                    (
+                        edge.min(x2),
+                        y,
+                        (edge - x2).abs().max(thickness),
+                        (y2 - y).max(thickness),
+                    ),
+                );
             }
         }
     }

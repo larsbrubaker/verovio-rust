@@ -115,8 +115,8 @@ impl Engraver<'_> {
     /// Notehead glyph for a duration.
     pub(super) fn notehead_char(duration: Duration) -> char {
         match duration.base_units {
-            8 => smufl::NOTEHEAD_WHOLE,
-            4 => smufl::NOTEHEAD_HALF,
+            48 => smufl::NOTEHEAD_WHOLE,
+            24 => smufl::NOTEHEAD_HALF,
             _ => smufl::NOTEHEAD_BLACK,
         }
     }
@@ -124,9 +124,10 @@ impl Engraver<'_> {
     /// Rest glyph for a duration.
     pub(super) fn rest_char(duration: Duration) -> char {
         match duration.base_units {
-            1 => smufl::REST_8TH,
-            2 => smufl::REST_QUARTER,
-            4 => smufl::REST_HALF,
+            3 => smufl::REST_16TH,
+            6 => smufl::REST_8TH,
+            12 => smufl::REST_QUARTER,
+            24 => smufl::REST_HALF,
             _ => smufl::REST_WHOLE,
         }
     }
@@ -155,7 +156,7 @@ impl Engraver<'_> {
     /// for whole and half rests, the glyph width for shorter ones; then
     /// `View::DrawDots`, `src/view_element.cpp` 874: plus one unit).
     pub(super) fn rest_dot_center(&self, duration: Duration) -> f64 {
-        let offset = if duration.base_units >= 4 {
+        let offset = if duration.base_units >= 24 {
             self.units(self.defaults.rest_dot_offset)
         } else {
             self.glyph_width(Self::rest_char(duration))
@@ -221,17 +222,22 @@ impl Engraver<'_> {
         // Stem direction, attachment and length per `CalcStemFunctor`
         // (`stems.rs`); whole notes have no stem (`VisitStem`, 351–358:
         // `m_dur < DURATION_2` → length 0, virtual).
-        let (stem, flag) = if event.duration.base_units < 8 {
+        let (stem, flag) = if event.duration.base_units < 48 {
             let mut locs: Vec<i32> = event.notes.iter().map(|n| staff.loc(n.pitch)).collect();
             locs.sort_unstable();
-            let flagged = event.duration.base_units == 1;
+            let flagged = event.duration.base_units <= 6;
             let plan = self.stem_plan(&locs, head, flagged);
             let stem = StemGeometry {
                 x: self.ref_px(plan.x),
                 y_head: staff.top - self.ref_px(plan.y_head),
                 y_tip: staff.top - self.ref_px(plan.y_tip),
             };
-            let flag = flagged.then_some(if plan.up { smufl::FLAG_8TH_UP } else { smufl::FLAG_8TH_DOWN });
+            let flag = flagged.then_some(match (event.duration.base_units, plan.up) {
+                (3, true) => smufl::FLAG_16TH_UP,
+                (3, false) => smufl::FLAG_16TH_DOWN,
+                (_, true) => smufl::FLAG_8TH_UP,
+                (_, false) => smufl::FLAG_8TH_DOWN,
+            });
             (Some(stem), flag)
         } else {
             (None, None)

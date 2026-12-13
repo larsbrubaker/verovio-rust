@@ -54,7 +54,7 @@ struct ColumnBoxes {
 }
 
 impl Engraver<'_> {
-    /// Distance for a time interval of `units` eighth notes —
+    /// Distance for a time interval of `units` grid units —
     /// `Alignment::HorizontalSpaceForDuration` (`src/horizontalaligner.cpp`
     /// 759–768): `pow(intervalTime * 1024, spacingNonLinear) *
     /// spacingLinear * 10` px at Verovio's default unit, where
@@ -67,7 +67,7 @@ impl Engraver<'_> {
     /// `maxActualDur` rescale only applies to durations longer than a whole
     /// note, which the subset never carries.)
     pub(super) fn duration_space(&self, units: i32) -> f64 {
-        let interval_time = units as f64 / 8.0;
+        let interval_time = units as f64 / 48.0;
         let unit = self.sp / 2.0;
         let px_at_default_unit =
             ((interval_time * 1024.0).powf(self.spacing_non_linear) * self.spacing_linear * 10.0)
@@ -168,7 +168,7 @@ impl Engraver<'_> {
             .filter(|e| e.onset_units == last_onset)
             .map(|e| e.duration.total_units())
             .max()
-            .unwrap_or(2);
+            .unwrap_or(crate::score::Duration::UNITS_PER_QUARTER);
         let last_right = columns.last().map_or(0.0, |c| {
             c.per_staff
                 .iter()

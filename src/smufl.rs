@@ -34,3 +34,7 @@ pub const REST_QUARTER: char = '\u{E4E5}';
 pub const REST_8TH: char = '\u{E4E6}';
 
 pub const AUGMENTATION_DOT: char = '\u{E1E7}';
+pub const FLAG_16TH_UP: char = '\u{E242}';
+pub const FLAG_16TH_DOWN: char = '\u{E243}';
+pub const REST_16TH: char = '\u{E4E7}';
+pub const TUPLET_3: char = '\u{E883}';

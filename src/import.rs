@@ -1,6 +1,6 @@
 //! MusicXML import for the v0 subset (see `docs/porting.md`): single part,
 //! 1–2 staves (one voice per staff), chords, ties, key signatures,
-//! `beat-type` 4 meters, durations eighth…whole incl. dotted. Anything else
+//! `beat-type` 4 meters, straight, dotted and triplet rhythms. Anything else
 //! is rejected with a specific error — never silently mis-engraved.
 //!
 //! Ports the corresponding slice of Verovio's `src/iomusxml.cpp`, reduced
@@ -158,7 +158,7 @@ pub fn parse_music_xml(data: &[u8]) -> Result<Score, ImportError> {
     let mut staves = 1usize;
     let mut clef = Clef::Treble;
     let mut score_measures: Vec<Measure> = Vec::new();
-    // Cumulative onset per voice, in eighth units.
+    // Cumulative onset per voice, in grid units.
     let mut voice_units = [0i32; 2];
     let mut next_note_id = 0usize;
     let mut next_rest_id = 0usize;
@@ -275,9 +275,6 @@ fn parse_note_into(
     if element.first("grace").is_some() {
         return Err(ImportError::Unsupported("grace notes".into()));
     }
-    if element.first("time-modification").is_some() {
-        return Err(ImportError::Unsupported("tuplets".into()));
-    }
     let is_chord_member = element.first("chord").is_some();
     let staff_index = match element.int("staff").unwrap_or(1) {
         1 => 0usize,
@@ -295,14 +292,32 @@ fn parse_note_into(
     let Some(raw_duration) = element.int("duration") else {
         return Err(ImportError::Unsupported("notes without duration".into()));
     };
-    let scaled = raw_duration * 2;
+    let scaled = i64::from(raw_duration) * i64::from(Duration::UNITS_PER_QUARTER);
+    let divisions = i64::from(divisions);
     if scaled % divisions != 0 {
-        return Err(ImportError::Unsupported("note values outside eighth–whole".into()));
+        return Err(ImportError::Unsupported(
+            "note values outside 16th–whole".into(),
+        ));
     }
-    let Some(duration) = Duration::from_units(scaled / divisions) else {
-        return Err(ImportError::Unsupported("note values outside eighth–whole".into()));
+    let Some(duration) = i32::try_from(scaled / divisions)
+        .ok()
+        .and_then(Duration::from_units)
+    else {
+        return Err(ImportError::Unsupported(
+            "note values outside 16th–whole".into(),
+        ));
     };
 
+    if let Some(ratio) = element.first("time-modification") {
+        if !duration.triplet
+            || ratio.int("actual-notes") != Some(3)
+            || ratio.int("normal-notes") != Some(2)
+        {
+            return Err(ImportError::Unsupported(
+                "inconsistent or unsupported tuplet".into(),
+            ));
+        }
+    }
     if element.first("rest").is_some() {
         let id = format!("rest-{}", *next_rest_id);
         *next_rest_id += 1;

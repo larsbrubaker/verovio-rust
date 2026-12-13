@@ -53,7 +53,7 @@ fn rejects_multiple_parts() {
 }
 
 #[test]
-fn rejects_tuplets_specifically() {
+fn rejects_inconsistent_tuplet_duration() {
     let xml = simple_xml(
         r#"
       <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration>
@@ -79,8 +79,12 @@ fn note_ids_are_stable_document_order() {
         .collect();
     assert_eq!(ids, ["note-0", "note-1", "note-2", "note-3"]);
     assert_eq!(
-        layout.timemap.iter().map(|m| m.onset_units).collect::<Vec<_>>(),
-        [0, 2, 4, 6]
+        layout
+            .timemap
+            .iter()
+            .map(|m| m.onset_units)
+            .collect::<Vec<_>>(),
+        [0, 12, 24, 36]
     );
 }
 
@@ -522,4 +526,43 @@ fn single_staff_bass_clef_loads_and_engraves() {
         .filter(|e| e.kind == ElementKind::Accidental)
         .count();
     assert_eq!(bounds_with_accidental, 1, "the F# prints its sharp");
+}
+
+#[test]
+fn triplet_bracket_flags_and_short_rests_use_the_written_values() {
+    use verovio_rust::{smufl, Primitive};
+    let xml = simple_xml(r#"
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration>
+        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification></note>
+      <note><rest/><duration>2</duration></note>
+      <note><pitch><step>C</step><octave>6</octave></pitch><duration>2</duration></note>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>6</duration></note>
+    "#).replace("<divisions>2","<divisions>12");
+    let mut toolkit = Toolkit::new();
+    toolkit.load_music_xml(&xml).unwrap();
+    let layout = toolkit.layout(&LayoutOptions::default());
+    let glyphs: Vec<_> = layout
+        .elements
+        .iter()
+        .filter_map(|e| match e.primitive {
+            Primitive::Glyph { ch, .. } => Some(ch),
+            _ => None,
+        })
+        .collect();
+    for glyph in [
+        smufl::FLAG_16TH_UP,
+        smufl::FLAG_16TH_DOWN,
+        smufl::REST_16TH,
+        smufl::TUPLET_3,
+    ] {
+        assert_eq!(glyphs.iter().filter(|&&ch| ch == glyph).count(), 1);
+    }
+    assert_eq!(
+        layout
+            .timemap
+            .iter()
+            .map(|m| m.onset_units)
+            .collect::<Vec<_>>(),
+        [0, 4, 6]
+    );
 }

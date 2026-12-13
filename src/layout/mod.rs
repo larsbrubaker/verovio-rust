@@ -52,6 +52,7 @@ pub enum ElementKind {
     Accidental,
     Rest,
     Tie,
+    Tuplet,
 }
 
 /// A positioned drawable.

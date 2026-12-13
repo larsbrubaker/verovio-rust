@@ -84,12 +84,16 @@ pub const TABLE: &[(char, GlyphMetrics)] = &[
     (ACCIDENTAL_FLAT, g(0.0, -175.0, 198.0, 644.0, 200.0)), // 51 accidentalFlat
     (ACCIDENTAL_NATURAL, g(0.0, -351.0, 157.0, 702.0, 157.0)), // 47 accidentalNatural
     (ACCIDENTAL_SHARP, g(0.0, -339.0, 197.0, 694.0, 197.0)), // 41 accidentalSharp
-    (FLAG_8TH_UP, g(0.0, -694.0, 276.0, 694.0, 277.0)),   // 94 flag8thUp
-    (FLAG_8TH_DOWN, g(0.0, 0.0, 276.0, 694.0, 277.0)),    // 95 flag8thDown
-    (REST_WHOLE, g(0.0, -125.0, 300.0, 125.0, 300.0)),    // 467 restWhole
-    (REST_HALF, g(0.0, 0.0, 300.0, 125.0, 300.0)),        // 466 restHalf
-    (REST_QUARTER, g(0.0, -388.0, 305.0, 760.0, 304.0)),  // 98 restQuarter
-    (REST_8TH, g(0.0, -250.0, 276.0, 433.0, 277.0)),      // 99 rest8th
+    (FLAG_8TH_UP, g(0.0, -694.0, 276.0, 694.0, 277.0)), // 94 flag8thUp
+    (FLAG_8TH_DOWN, g(0.0, 0.0, 276.0, 694.0, 277.0)), // 95 flag8thDown
+    (super::FLAG_16TH_UP, g(0.0, -779.0, 276.0, 779.0, 274.0)),
+    (super::FLAG_16TH_DOWN, g(0.0, 0.0, 276.0, 761.0, 274.0)),
+    (super::REST_16TH, g(1.0, -492.0, 324.0, 666.0, 324.0)),
+    (super::TUPLET_3, g(0.0, 0.0, 255.0, 326.0, 255.0)),
+    (REST_WHOLE, g(0.0, -125.0, 300.0, 125.0, 300.0)), // 467 restWhole
+    (REST_HALF, g(0.0, 0.0, 300.0, 125.0, 300.0)),     // 466 restHalf
+    (REST_QUARTER, g(0.0, -388.0, 305.0, 760.0, 304.0)), // 98 restQuarter
+    (REST_8TH, g(0.0, -250.0, 276.0, 433.0, 277.0)),   // 99 rest8th
     (AUGMENTATION_DOT, g(0.0, -65.0, 129.0, 131.0, 185.0)), // 659 augmentationDot
 ];
 
